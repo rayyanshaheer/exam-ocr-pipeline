@@ -9,7 +9,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from exam_ocr.engines.ollama_vlm import extract_header_metadata_from_md, scrub_vlm_markdown
-from exam_ocr.export_pdf import normalize_latex_math, render_md_to_pdf
+from exam_ocr.export_pdf import (
+    _pair_io_boxes_for_latex,
+    normalize_latex_math,
+    render_md_to_pdf,
+    structure_exam_markdown,
+)
 from exam_ocr.github_pr import build_meta_yaml, course_batch_branch_name, upsert_course_batch_pr
 from exam_ocr.queue import _match_open_pr, compute_queue
 from exam_ocr.sync_scans import sync_published_scans
@@ -257,3 +262,78 @@ def test_sync_published_scans_option_a_and_idempotent(tmp_path: Path):
     assert again["folders_renamed"] == 0
     assert again["files_renamed"] == 0
     assert again["unchanged"] == 1
+
+
+def test_extract_header_metadata_cl1004_newline_instructor():
+    md = """## page_01.jpg (`page_01.jpg`)
+National University of Computer and Emerging Sciences
+Peshawar Campus
+
+Object Oriented
+Programming (CL1004)
+Date: 12/05/2026
+Course Instructor(s)
+Mr. Zakia Bacha
+
+Final Exam Spring-26
+Total Time (Hrs): 3
+Total Marks: 50
+Total Questions: 5
+"""
+    base = {
+        "course_code": "CL1004",
+        "course_title": "Object Oriented Programming Lab",
+        "campus": "Peshawar",
+        "year": 2026,
+        "semester": "Spring",
+        "exam": "Final",
+        "instructors": ["Unknown"],
+    }
+    res = extract_header_metadata_from_md(md, "2026-spring-final", base)
+    assert res["instructors"] == ["Mr. Zakia Bacha"]
+    assert res["total_marks"] == 50
+    assert res["canonical_slug"] == "2026-spring-final-zakia-bacha"
+    assert res["source_scan_slug"] == "2026-spring-final"
+
+
+def test_structure_exam_markdown_and_pair_io_boxes():
+    raw = """# 2026-spring-final
+
+## page_01.jpg (`page_01.jpg`)
+National University of Computer and Emerging Sciences
+Peshawar Campus
+Date: 12/05/2026
+
+Q1: Write a C++ program.
+
+Input:
+Enter Admission ID: 101
+Enter Patient Name: Ali Khan
+
+Output:
+Patient Records
+Admission ID: 101
+Patient Name: Ali Khan
+
+Q2: Next question.
+"""
+    structured = structure_exam_markdown(raw)
+    assert "National University of Computer and Emerging Sciences  " in structured
+    assert "Peshawar Campus  " in structured
+    assert "**Input:**\n\n```text\nEnter Admission ID: 101" in structured
+    assert "**Output:**\n\n```text\nPatient Records" in structured
+
+    paired = _pair_io_boxes_for_latex(structured)
+    assert r"\begin{minipage}[t]{0.485\textwidth}" in paired
+    assert r"title={Input}" in paired
+    assert r"title={Output}" in paired
+    assert "Enter Admission ID: 101" in paired
+    assert "Patient Records" in paired
+
+    # Wide block stays fenced instead of overflowing a half-width minipage
+    wide = (
+        "**Input:**\n\n```text\n"
+        + "A" * 60
+        + "\n```\n\n**Output:**\n\n```text\nShort output\n```"
+    )
+    assert _pair_io_boxes_for_latex(wide) == wide

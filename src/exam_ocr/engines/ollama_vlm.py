@@ -24,14 +24,14 @@ from PIL import Image
 
 PRIORITY_PREFIXES = ("Finals/", "Sessional_1/", "Sessional_2/")
 
-PROMPT = """Transcribe this printed university exam paper image verbatim into clean Markdown.
+PROMPT = """Transcribe this printed university exam paper image verbatim into clean, structured Markdown.
 
 Strict rules:
 1. Ignore ALL handwritten ink: pen ticks, checkmarks, underlines, doodles, margin scribbles, redaction boxes, handwritten student names/roll numbers/sections/grades, and handwritten solutions.
-2. Preserve exact printed header metadata (course name, code, date, instructor(s), time, total marks, total questions), CLO headings, exact printed question labels (do NOT renumber Q1..Q6 or turn CLO lines into questions), and marks ([10 marks]).
+2. Preserve exact printed header metadata cleanly — put each field on its own line (`**Label:** Value`) or in a clean Markdown header table, separated from the exam body by a blank line. Include course name, code, date, instructor(s), time, total marks, total questions, CLO headings, exact printed question labels (`**Q1:**`, do NOT renumber Q1..Q6 or turn CLO lines into questions), and marks (`**[10 marks]**`).
 3. Write ALL math expressions, recurrences, asymptotic symbols (O, \\Omega, \\Theta), fractions, square roots, superscripts, and subscripts in clean LaTeX using $...$ for inline and $$...$$ for display equations.
-4. Format tables as Markdown tables.
-5. Format pseudocode / code inside fenced code blocks (```text ... ```) preserving indentation.
+4. Format all tabular data (grids, matrices, schedules, comparison tables) as standard GitHub-Flavored Markdown tables.
+5. Format ALL pseudocode, source code, and **Input / Output / Sample Input / Sample Output / Console trace boxes** inside fenced code blocks (```text ... ``` or ```cpp ... ```), preserving indentation and preceded by a standalone `**Input:**` or `**Output:**` label with blank lines separating paragraphs, questions, notes (`*Note: ...*`), and boxes.
 6. Do NOT solve the questions. Do NOT add commentary or extra notes.
 7. If a word or symbol is genuinely smudged or unreadable, write [UNCLEAR] instead of guessing.
 8. Output ONLY the transcribed Markdown."""
@@ -258,9 +258,11 @@ _BAD_INST_WORDS = {
     "unknown", "student", "name", "roll", "section", "total", "marks", "hours",
     "hour", "time", "date", "semester", "exam", "examination", "course", "program",
     "signature", "weightage", "page", "questions", "department", "peshawar", "campus",
+    "final", "mid", "midterm", "sessional", "quiz", "spring", "fall", "summer",
+    "online", "paper",
 }
 _WEAK_SLUG_RE = re.compile(
-    r"^(?:legacy-unsorted|rescued-fb|final|sessional-[12]|mid-[12]|quiz|\d{4}|\d{4}-(?:spring|fall|summer)|(?:spring|fall|summer)(?:-(?:final|sessional-[12]|quiz))?)$"
+    r"^(?:legacy-unsorted|rescued-fb|final|sessional-[12]|mid-[12]|quiz|\d{4}|\d{4}-(?:spring|fall|summer)|(?:spring|fall|summer)(?:-(?:final|sessional-[12]|quiz))?|\d{4}-(?:spring|fall|summer)-(?:final|sessional-[12]|mid-[12]|quiz))$"
     r"|-(?:hours|total|taal-marke|tata-ike|que-stioms|marks)$",
     re.I,
 )
@@ -353,9 +355,14 @@ def extract_header_metadata_from_md(
         elif re.search(r"\bquiz\b", head, re.I):
             exams.append("Quiz")
 
-        im = re.search(r"(?:course\s+)?instructors?\s*[:.]?\s*([^\n|]{3,60})", head, re.I)
+        im = re.search(
+            r"(?:course\s+)?instructor(?:\(s\)|s)?\s*(?:\*\*|\*|`)*\s*[:.|]?\s*(?:\*\*|\*|`)*"
+            r"(?:[ \t]*\n[ \t]*|[ \t]+)([^\n|]{3,60})",
+            head,
+            re.I,
+        )
         if im:
-            raw_inst = re.sub(r"[*_`]+", "", im.group(1)).strip(" :-.")
+            raw_inst = re.sub(r"[*_`|]+", "", im.group(1)).strip(" :-.")
             slug_inst = _clean_instructor_slug(raw_inst)
             if slug_inst:
                 instructors.append(raw_inst)
@@ -375,7 +382,11 @@ def extract_header_metadata_from_md(
     if instructors and not is_mixed:
         final_inst = [instructors[0]]
     else:
-        final_inst = list(base_meta.get("instructors") or ["Unknown"])
+        valid_base_inst = [
+            x for x in (base_meta.get("instructors") or [])
+            if x and _clean_instructor_slug(str(x))
+        ]
+        final_inst = valid_base_inst if valid_base_inst else ["Unknown"]
 
     canonical_slug = current_slug
     source_scan_slug: Optional[str] = None
@@ -424,6 +435,8 @@ def write_vlm_markdowns(target_root: Path) -> None:
         if d.get("ok"):
             grouped[paper_slug_for(d["source_relpath"])].append(d)
 
+    from exam_ocr.export_pdf import structure_exam_markdown
+
     for slug, pages in sorted(grouped.items()):
         pages.sort(key=lambda x: x["source_relpath"])
         folder = Path(pages[0]["source_relpath"]).parent.as_posix()
@@ -432,6 +445,7 @@ def write_vlm_markdowns(target_root: Path) -> None:
         for idx, pg in enumerate(pages):
             name = Path(pg["source_relpath"]).name
             cleaned, _ = scrub_vlm_markdown(pg["text"].strip())
+            cleaned = structure_exam_markdown(cleaned)
             lines.append(f"## {name} (`{pg['source_relpath']}`)")
             lines.append(
                 f"_Transcribed by `{pg.get('model','qwen2.5vl:3b')}` in {pg.get('elapsed_sec', 0):.1f}s_"

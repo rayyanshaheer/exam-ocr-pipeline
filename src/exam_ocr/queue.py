@@ -122,12 +122,15 @@ def infer_metadata_from_slug(course_slug: str, paper_slug: str) -> Dict:
 
     # Instructor tail after exam token
     inst_part = re.sub(
-        r"^(?:\d{4}-)?(?:spring-|summer-|fall-)?(?:final-|sessional-[12]-|mid-[12]-|quiz-)?(?:online-)?",
+        r"^(?:\d{4}(?:-|$))?(?:(?:spring|summer|fall)(?:-|$))?(?:(?:final|sessional-[12]|mid-[12]|quiz)(?:-|$))?(?:online(?:-|$))?",
         "",
         s,
-    )
-    inst_part = inst_part.strip("-")
-    if not inst_part or inst_part.startswith("legacy"):
+    ).strip("-")
+    _non_inst = {
+        "", "final", "mid", "midterm", "sessional", "quiz",
+        "spring", "fall", "summer", "online", "exam", "paper", "unknown",
+    }
+    if not inst_part or inst_part in _non_inst or inst_part.startswith(("legacy", "rescued")):
         instructors = ["Unknown"]
     else:
         instructors = [inst_part.replace("-", " ").title()]

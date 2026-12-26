@@ -39,6 +39,15 @@ def test_infer_metadata_from_slug():
     assert m2["exam"] == "Final"
     assert m2["instructors"] == ["Unknown"]
 
+    m3 = infer_metadata_from_slug(
+        "CL1004-object-oriented-programming-lab",
+        "2026-spring-final",
+    )
+    assert m3["year"] == 2026
+    assert m3["semester"] == "Spring"
+    assert m3["exam"] == "Final"
+    assert m3["instructors"] == ["Unknown"]
+
 
 def test_compute_queue_classifies_all_states_and_orders_priority():
     tree_payload = {

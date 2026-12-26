@@ -152,6 +152,248 @@ def build_image_pdf(pages: List[Dict], out_pdf: Path) -> None:
     doc.close()
 
 
+_IO_LABEL_RE = re.compile(
+    r"^\s*(?:#{1,4}\s*)?(?:\*\*)?((?:(?:Sample|Example|Expected)\s+)?(?:Input|Output)(?:\s*\d+)?)\s*:?(?:\*\*)?\s*$",
+    re.I,
+)
+_IO_STOP_RE = re.compile(
+    r"^\s*(?:#{1,6}\s|```|\||(?:\*\*)?(?:Q\.?\s*\d|Question\s+\d|Note:|Attempt\b))",
+    re.I,
+)
+_HEADER_STOP_RE = re.compile(
+    r"^\s*(?:#|```|\||-\s|\*\s|(?:\*\*)?(?:Q\.?\s*\d|Question\s+\d|Attempt\b|Note:|CLO\b))",
+    re.I,
+)
+_IO_PAIR_RE = re.compile(
+    r"(?m)^\*\*(?P<in_label>(?:(?:Sample|Example|Expected)\s+)?Input(?:\s*\d+)?):?\*\*\s*\n+"
+    r"```[^\n]*\n(?P<in_body>.*?)\n```\s*\n+"
+    r"\*\*(?P<out_label>(?:(?:Sample|Example|Expected)\s+)?Output(?:\s*\d+)?):?\*\*\s*\n+"
+    r"```[^\n]*\n(?P<out_body>.*?)\n```[ \t]*$",
+    re.S | re.I,
+)
+
+_EXAM_LATEX_HEADER = r"""\usepackage{xcolor}
+\usepackage{tcolorbox}
+\tcbuselibrary{breakable,skins}
+\usepackage{fvextra}
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+\usepackage{booktabs}
+\usepackage{array}
+
+\tcbset{
+  exambox/.style={
+    colback=gray!5,
+    colframe=gray!65,
+    boxrule=0.6pt,
+    arc=2pt,
+    left=6pt,
+    right=6pt,
+    top=5pt,
+    bottom=5pt,
+    fonttitle=\bfseries\small,
+    coltitle=black,
+    colbacktitle=gray!16
+  }
+}
+
+\AtBeginDocument{%
+  \ifcsname Shaded\endcsname
+    \renewenvironment{Shaded}{%
+      \begin{tcolorbox}[colback=gray!5, colframe=gray!55, boxrule=0.6pt, arc=2pt, left=7pt, right=7pt, top=5pt, bottom=5pt, breakable]%
+    }{\end{tcolorbox}}%
+  \fi
+  \ifcsname Highlighting\endcsname
+    \RecustomVerbatimEnvironment{Highlighting}{Verbatim}{commandchars=\\\{\}, breaklines=true, breakanywhere=true, fontsize=\small}%
+  \fi
+}
+
+\renewcommand{\arraystretch}{1.25}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+
+\makeatletter
+\newcommand{\examSubtitle}{}
+\providecommand{\subtitle}[1]{\gdef\examSubtitle{#1}}
+\renewcommand{\@maketitle}{%
+  \begin{center}%
+    {\large\bfseries \@title \par}%
+    \ifx\examSubtitle\@empty\else
+      \vskip 0.25em
+      {\small\color{gray} \examSubtitle \par}%
+    \fi
+  \end{center}%
+  \vskip 0.4em
+  \hrule height 0.5pt
+  \vskip 0.8em
+}
+\makeatother
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\cfoot{\small\color{gray}Page \thepage\ of \pageref{LastPage}}
+"""
+
+
+def _escape_tex_title(text: str) -> str:
+    repls = {
+        "\\": r"\textbackslash{}",
+        "{": r"\{",
+        "}": r"\}",
+        "%": r"\%",
+        "&": r"\&",
+        "_": r"\_",
+        "#": r"\#",
+    }
+    return "".join(repls.get(ch, ch) for ch in text)
+
+
+def structure_exam_markdown(md_text: str) -> str:
+    """Preserve exam header line breaks and auto-fence unfenced Input/Output blocks.
+
+    Never alters content inside existing fenced code blocks or Markdown tables.
+    """
+    lines = md_text.splitlines()
+    out: List[str] = []
+    i = 0
+    in_fence = False
+    in_header = True
+    header_seen = 0
+
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            in_header = False
+            out.append(line)
+            i += 1
+            continue
+
+        if in_fence:
+            out.append(line)
+            i += 1
+            continue
+
+        # Reset header tracking at page boundaries
+        if stripped.startswith("## ") and (".jpg" in stripped or ".png" in stripped or "Page " in stripped):
+            in_header = True
+            header_seen = 0
+            out.append(line)
+            i += 1
+            continue
+
+        if stripped.startswith("# ") or stripped.startswith("_Transcribed by"):
+            out.append(line)
+            i += 1
+            continue
+
+        # Auto-fence standalone Input / Output blocks
+        lm = _IO_LABEL_RE.match(line)
+        if lm and i + 1 < len(lines):
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            body: List[str] = []
+            k = j
+            while k < len(lines):
+                cand = lines[k]
+                if not cand.strip():
+                    break
+                if _IO_LABEL_RE.match(cand) or _IO_STOP_RE.match(cand):
+                    break
+                body.append(cand)
+                k += 1
+            if len(body) >= 2:
+                label = lm.group(1).strip()
+                in_header = False
+                if out and out[-1].strip():
+                    out.append("")
+                out.append(f"**{label}:**")
+                out.append("")
+                out.append("```text")
+                out.extend(body)
+                out.append("```")
+                out.append("")
+                i = k
+                continue
+
+        # Skip altering Markdown tables
+        if stripped.startswith("|") and stripped.endswith("|"):
+            in_header = False
+            out.append(line)
+            i += 1
+            continue
+
+        # Preserve line breaks in top exam header block
+        if in_header:
+            if not stripped:
+                out.append(line)
+                i += 1
+                continue
+            if _HEADER_STOP_RE.match(line) or header_seen >= 20:
+                in_header = False
+                out.append(line)
+                i += 1
+                continue
+            header_seen += 1
+            if len(stripped) <= 75 and i + 1 < len(lines):
+                nxt = lines[i + 1].strip()
+                if nxt and not _HEADER_STOP_RE.match(lines[i + 1]) and not stripped.endswith("  "):
+                    out.append(line.rstrip() + "  ")
+                    i += 1
+                    continue
+
+        out.append(line)
+        i += 1
+
+    return "\n".join(out)
+
+
+def _pair_io_boxes_for_latex(md_text: str) -> str:
+    """Render adjacent short Input/Output fenced blocks as side-by-side tcolorbox minipages."""
+    def _replace(m: re.Match) -> str:
+        in_label = m.group("in_label").strip()
+        in_body = m.group("in_body").strip("\n")
+        out_label = m.group("out_label").strip()
+        out_body = m.group("out_body").strip("\n")
+        in_lines = in_body.splitlines()
+        out_lines = out_body.splitlines()
+        if (
+            len(in_lines) > 35
+            or len(out_lines) > 35
+            or max((len(x) for x in in_lines), default=0) > 48
+            or max((len(x) for x in out_lines), default=0) > 48
+            or r"\end{Verbatim}" in in_body
+            or r"\end{Verbatim}" in out_body
+        ):
+            return m.group(0)
+        return (
+            "\\noindent\n"
+            "\\begin{minipage}[t]{0.485\\textwidth}\n"
+            "\\vspace{0pt}\n"
+            f"\\begin{{tcolorbox}}[exambox, title={{{_escape_tex_title(in_label)}}}]\n"
+            "\\begin{Verbatim}[fontsize=\\small, breaklines=true, breakanywhere=true]\n"
+            f"{in_body}\n"
+            "\\end{Verbatim}\n"
+            "\\end{tcolorbox}\n"
+            "\\end{minipage}\\hfill\n"
+            "\\begin{minipage}[t]{0.485\\textwidth}\n"
+            "\\vspace{0pt}\n"
+            f"\\begin{{tcolorbox}}[exambox, title={{{_escape_tex_title(out_label)}}}]\n"
+            "\\begin{Verbatim}[fontsize=\\small, breaklines=true, breakanywhere=true]\n"
+            f"{out_body}\n"
+            "\\end{Verbatim}\n"
+            "\\end{tcolorbox}\n"
+            "\\end{minipage}\n"
+            "\\par\\medskip"
+        )
+
+    return _IO_PAIR_RE.sub(_replace, md_text)
+
+
 def normalize_latex_math(md_text: str) -> str:
     """Normalize \\[...\\] and \\(...\\) delimiters into Pandoc-friendly $$...$$ / $...$."""
     txt = re.sub(r"\\\[\s*(.*?)\s*\\\]", lambda m: f"\n$${m.group(1).strip()}$$\n", md_text, flags=re.S)
@@ -167,16 +409,20 @@ def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str 
     """
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     tmp_md = out_pdf.with_suffix(".tmp.md")
-    normalized = normalize_latex_math(md_text)
-    tmp_md.write_text(normalized, encoding="utf-8")
+    tmp_header = out_pdf.with_suffix(".tmp.header.tex")
+    structured = structure_exam_markdown(normalize_latex_math(md_text))
+    paired_md = _pair_io_boxes_for_latex(structured)
+    tmp_md.write_text(paired_md, encoding="utf-8")
+    tmp_header.write_text(_EXAM_LATEX_HEADER, encoding="utf-8")
 
-    # Attempt 1: Pandoc + XeLaTeX (best math rendering)
+    # Attempt 1: Pandoc + XeLaTeX with styled exam boxes & compact header
     cmd = [
         "pandoc",
         str(tmp_md),
         "-f", "markdown-implicit_figures",
         "--pdf-engine=xelatex",
-        "-V", "geometry:margin=0.7in",
+        "-H", str(tmp_header),
+        "-V", "geometry:margin=0.65in",
         "-V", "fontsize=10pt",
         "-V", "colorlinks=true",
         "-V", f"title={title}",
@@ -186,16 +432,18 @@ def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str 
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90, check=False)
     if proc.returncode == 0 and out_pdf.exists() and out_pdf.stat().st_size > 1000:
         tmp_md.unlink(missing_ok=True)
+        tmp_header.unlink(missing_ok=True)
         return True
 
-    # Attempt 2: Headless safe XeLaTeX (disables inline math/raw TeX parsing so broken OCR never fails)
+    # Attempt 2: Headless safe XeLaTeX (no raw LaTeX boxes or inline math parsing)
     logger.warning("XeLaTeX failed on %s (%s); retrying safe headless XeLaTeX", out_pdf.name, (proc.stderr or "")[:120].strip())
+    tmp_md.write_text(structured, encoding="utf-8")
     safe_cmd = [
         "pandoc",
         str(tmp_md),
         "-f", "markdown-implicit_figures-tex_math_dollars-raw_tex",
         "--pdf-engine=xelatex",
-        "-V", "geometry:margin=0.7in",
+        "-V", "geometry:margin=0.65in",
         "-V", "fontsize=10pt",
         "-V", "colorlinks=true",
         "-V", f"title={title}",
@@ -205,6 +453,7 @@ def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str 
     safe_proc = subprocess.run(safe_cmd, capture_output=True, text=True, timeout=90, check=False)
     if safe_proc.returncode == 0 and out_pdf.exists() and out_pdf.stat().st_size > 1000:
         tmp_md.unlink(missing_ok=True)
+        tmp_header.unlink(missing_ok=True)
         return True
 
     # Attempt 3: Pandoc -> HTML -> headless Chrome PDF (only when Chrome is available)
@@ -212,6 +461,7 @@ def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str 
     if not chrome_bin:
         logger.warning("Chrome not available; skipping HTML->PDF fallback for %s", out_pdf.name)
         tmp_md.unlink(missing_ok=True)
+        tmp_header.unlink(missing_ok=True)
         return False
 
     html_file = out_pdf.with_suffix(".tmp.html")
@@ -236,7 +486,7 @@ def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str 
     if html_proc.returncode == 0:
         body_html = html_proc.stdout.replace("</head>", f"<style>{css}</style></head>")
     else:
-        body_html = f"<html><head><style>{css}</style></head><body><h1>{html.escape(title)}</h1><pre>{html.escape(normalized)}</pre></body></html>"
+        body_html = f"<html><head><style>{css}</style></head><body><h1>{html.escape(title)}</h1><pre>{html.escape(structured)}</pre></body></html>"
     html_file.write_text(body_html, encoding="utf-8")
 
     chrome_proc = subprocess.run(
@@ -252,6 +502,7 @@ def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str 
         capture_output=True, text=True, timeout=90, check=False,
     )
     tmp_md.unlink(missing_ok=True)
+    tmp_header.unlink(missing_ok=True)
     html_file.unlink(missing_ok=True)
     return chrome_proc.returncode == 0 and out_pdf.exists()
 
