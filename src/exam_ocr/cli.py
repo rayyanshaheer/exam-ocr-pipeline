@@ -278,6 +278,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
             )
             pending_files: Dict[str, bytes] = {}
             pushed_slugs: List[str] = list(sorted(already_on_branch))
+            used_slugs: set[str] = set(pushed_slugs)
             print(f"\n### Course [{c_idx}/{len(course_order)}] {course_slug}: {len(c_items)} paper(s) (branch: {branch})", flush=True)
 
             def _flush_batch() -> None:
@@ -317,9 +318,37 @@ def cmd_worker(args: argparse.Namespace) -> int:
                     print(f"  [Skip already on batch branch] {item.paper_slug}", flush=True)
                     continue
                 total_done += 1
-                canon_slug, _tx, archive_files, _run_dir, _raw_url = _process_one(item, total_done, len(todo))
+                try:
+                    canon_slug, _tx, archive_files, _run_dir, _raw_url = _process_one(item, total_done, len(todo))
+                except Exception as exc:
+                    print(f"  [ERROR] {item.course_slug}/{item.paper_slug}: {exc}", flush=True)
+                    continue
+
+                unique_slug = canon_slug
+                if unique_slug in used_slugs:
+                    if item.paper_slug not in used_slugs:
+                        unique_slug = item.paper_slug
+                    else:
+                        n = 2
+                        while f"{canon_slug}-{n}" in used_slugs:
+                            n += 1
+                        unique_slug = f"{canon_slug}-{n}"
+                    old_prefix = f"courses/{course_slug}/papers/{canon_slug}/"
+                    new_prefix = f"courses/{course_slug}/papers/{unique_slug}/"
+                    rewritten: Dict[str, bytes] = {}
+                    for k, v in archive_files.items():
+                        nk = new_prefix + k[len(old_prefix):] if k.startswith(old_prefix) else k
+                        if nk.endswith("/meta.yaml"):
+                            txt = v.decode("utf-8").replace(f"slug: {canon_slug}", f"slug: {unique_slug}", 1)
+                            v = txt.encode("utf-8")
+                        rewritten[nk] = v
+                    archive_files = rewritten
+                    print(f"  Slug collision avoided: {canon_slug} -> {unique_slug}", flush=True)
+
                 pending_files.update(archive_files)
-                pushed_slugs.append(canon_slug)
+                used_slugs.add(unique_slug)
+                if unique_slug not in pushed_slugs:
+                    pushed_slugs.append(unique_slug)
                 gc.collect()
                 if p_idx % commit_every == 0:
                     _flush_batch()
