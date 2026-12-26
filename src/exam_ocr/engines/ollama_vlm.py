@@ -40,7 +40,7 @@ Strict rules:
 5. Format ALL pseudocode, source code, and **Input / Output / Sample Input / Sample Output / Console trace boxes** inside fenced code blocks (```text ... ``` or ```cpp ... ```), preserving indentation and preceded by a standalone `**Input:**` or `**Output:**` label.
 6. Visual Diagrams / Figures: ONLY emit a figure tag when a visual diagram, graph, tree, state machine, perceptron, circuit, chessboard/grid graphic, or plot is ACTUALLY PRINTED on the image — NEVER emit a figure tag for blank answer space or "Draw an example..." questions. Do NOT draw ASCII art and do NOT fake it as an empty table. Emit a standalone placeholder line at its exact place in the question:
    [[FIGURE: x1,y1,x2,y2 | concise description]]
-   using TIGHT integer pixel coordinates (x1, y1) top-left to (x2, y2) bottom-right {size_hint} around ONLY the graphic and its diagram labels, excluding surrounding question prose, equations above, and footers below.
+   using TIGHT normalized integer coordinates (x1, y1) top-left to (x2, y2) bottom-right on a 0 to 1000 scale (0,0 = top-left, 1000,1000 = bottom-right) around ONLY the graphic and its diagram labels, excluding surrounding question prose, equations above, and footers below.
 7. Do NOT solve the questions, add commentary, or repeat page footers like `Page 2 of 3`.
 8. If a genuinely printed word or symbol is smudged or unreadable, write [UNCLEAR] instead of guessing.
 9. Output ONLY the transcribed Markdown."""
@@ -160,8 +160,7 @@ def build_verify_prompt(
     img_w: Optional[int] = None,
     img_h: Optional[int] = None,
 ) -> str:
-    size_hint = f"({img_w}x{img_h} pixels)" if img_w and img_h else ""
-    return f"""You are a strict university exam OCR auditor. Compare the DRAFT MARKDOWN below carefully against the attached exam paper image {size_hint} and fix EVERY error.
+    return f"""You are a strict university exam OCR auditor. Compare the DRAFT MARKDOWN below carefully against the attached exam paper image (use 0 to 1000 normalized coordinates for any [[FIGURE: ...]] box) and fix EVERY error.
 
 Audit checklist:
 1. TABLES: Check every single cell (especially small 0/1 digits, blank cells, labels, and row alignment) against the printed image. Do NOT guess or leave a clearly printed digit blank.
@@ -203,7 +202,7 @@ def call_ollama_vision(
     if num_gpu >= 0:
         options["num_gpu"] = num_gpu
 
-    payload = {
+    payload: Dict = {
         "model": model,
         "stream": False,
         "options": options,
@@ -215,16 +214,32 @@ def call_ollama_vision(
             }
         ],
     }
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    if any(tok in model.lower() for tok in ("qwen3", "deepseek-r1")):
+        payload["think"] = False
+
     t0 = time.time()
-    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
+    try:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 400 and "think" in payload:
+            payload.pop("think", None)
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+        else:
+            raise
     elapsed = time.time() - t0
     content = raw.get("message", {}).get("content", "").strip()
     content = re.sub(r"^\s*<think>.*?</think>\s*", "", content, flags=re.S).strip()
@@ -423,11 +438,11 @@ def materialize_figures(
         max_v = max(x1, y1, x2, y2)
         if max_v <= 1.05:
             nx1, ny1, nx2, ny2 = x1, y1, x2, y2
-        elif sent_size and max(x2, y2) <= max(sent_size) + 20:
+        elif max_v <= 1005:
+            nx1, ny1, nx2, ny2 = x1 / 1000.0, y1 / 1000.0, x2 / 1000.0, y2 / 1000.0
+        elif sent_size:
             sw, sh = float(sent_size[0]), float(sent_size[1])
             nx1, ny1, nx2, ny2 = x1 / sw, y1 / sh, x2 / sw, y2 / sh
-        elif max(x2, y2) <= 1005:
-            nx1, ny1, nx2, ny2 = x1 / 1000.0, y1 / 1000.0, x2 / 1000.0, y2 / 1000.0
         else:
             try:
                 with Image.open(source_image_path) as im:

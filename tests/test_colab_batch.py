@@ -401,12 +401,19 @@ def test_materialize_figures_crops_real_scan(tmp_path: Path):
         return
     assets_dir = tmp_path / "assets"
     md = "Before\n[[FIGURE: 340,625,700,725 | Perceptron diagram]]\nAfter"
-    out_md, created = materialize_figures(md, src, assets_dir, page_num=3, sent_size=(1000, 1000))
+    out_md, created = materialize_figures(md, src, assets_dir, page_num=3, sent_size=(1536, 2048))
     assert len(created) == 1
     assert created[0].name == "fig_p03_01.png"
     assert created[0].exists() and created[0].stat().st_size > 1000
     assert "![Perceptron diagram](assets/fig_p03_01.png)" in out_md
     assert "[[FIGURE:" not in out_md
+    from PIL import Image
+    with Image.open(src) as orig_im, Image.open(created[0]) as crop_im:
+        ow, oh = orig_im.size
+        cw, ch = crop_im.size
+    # Verify 0-1000 coords were NOT erroneously divided by sent_size=(1536, 2048)
+    assert 0.30 <= cw / ow <= 0.42
+    assert 0.08 <= ch / oh <= 0.15
 
 
 def test_verify_pass_trigger_prompt_and_think_strip(tmp_path: Path):
@@ -416,9 +423,11 @@ def test_verify_pass_trigger_prompt_and_think_strip(tmp_path: Path):
     assert needs_verification_pass("[[FIGURE: 10,20,300,400 | Graph]]") is True
 
     vp = build_verify_prompt("Draft table", 1536, 2048)
-    assert "(1536x2048 pixels)" in vp
+    assert "0 to 1000 normalized coordinates" in vp
     assert "Draft table" in vp
     assert "DELETE any false figure tag" in vp
+
+    captured = []
 
     class _FakeResp:
         def __enter__(self):
@@ -432,8 +441,13 @@ def test_verify_pass_trigger_prompt_and_think_strip(tmp_path: Path):
                 "message": {"content": "<think>checking cells</think>\n| A |\n| --- |\n| 1 |"}
             }).encode("utf-8")
 
-    with patch("exam_ocr.engines.ollama_vlm.urllib.request.urlopen", return_value=_FakeResp()):
+    def _fake_urlopen(req, timeout=600):
+        captured.append(json.loads(req.data.decode("utf-8")))
+        return _FakeResp()
+
+    with patch("exam_ocr.engines.ollama_vlm.urllib.request.urlopen", side_effect=_fake_urlopen):
         out = call_ollama_vision("http://127.0.0.1:11434", "qwen3-vl:32b", "b64data", img_size=(1536, 2048))
+    assert captured[0].get("think") is False
     assert "<think>" not in out["text"]
     assert out["text"] == "| A |\n| --- |\n| 1 |"
 
