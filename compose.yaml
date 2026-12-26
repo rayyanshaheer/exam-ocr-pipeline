@@ -22,10 +22,12 @@ services:
     depends_on:
       ollama:
         condition: service_healthy
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     ports:
       - "7860:7860"
     shm_size: "2g"
     environment:
+      - HOME=/cache/home
       - OLLAMA_HOST=http://ollama:11434
       - HF_HOME=/cache/huggingface
       - PADDLE_HOME=/cache/paddle

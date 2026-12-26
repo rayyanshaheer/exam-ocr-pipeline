@@ -1,0 +1,12 @@
+# Use an already-running local Ollama on the host instead of pulling the 3.5 GB ollama/ollama image.
+# Usage: docker compose -f compose.yaml -f compose.host-ollama.yaml up --build
+services:
+  ollama:
+    profiles: ["bundled-ollama"]
+
+  exam-ocr:
+    depends_on: !reset []
+    network_mode: host
+    ports: !reset []
+    environment:
+      - OLLAMA_HOST=${OLLAMA_HOST:-http://127.0.0.1:11434}

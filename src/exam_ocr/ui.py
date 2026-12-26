@@ -33,6 +33,7 @@ from .queue import QueueItem, actionable_items, compute_queue, download_paper_im
 from .run_pipeline import run_staged
 
 WORK_DIR = Path(os.environ.get("EXAM_OCR_WORK_DIR", "/app/output/workdir"))
+AUTO_TARGET_LABEL = "Auto (next highest priority)"
 DEFAULT_CLIENT_ID = os.environ.get("EXAM_OCR_GITHUB_CLIENT_ID", "Ov23liTGJi4eBwQ1cFJg")
 DEFAULT_ARCHIVE_REPO = os.environ.get("EXAM_OCR_ARCHIVE_REPO", "rayyanshaheer/fast-nuces-peshawar-past-papers")
 DEFAULT_SCANS_REPO = os.environ.get("EXAM_OCR_SCANS_REPO", "rayyanshaheer/fast-nuces-peshawar-past-papers-scans")
@@ -250,6 +251,12 @@ def build_app() -> gr.Blocks:
                 gpu_sl = gr.Slider(0, 100, value=bal_gpu, step=10, label="GPU / VRAM Budget (%)")
 
             plan_md = gr.Markdown(_plan_preview_text(bal_cpu, bal_ram, bal_gpu, "Full VLM", 5))
+            paper_select = gr.Dropdown(
+                choices=[AUTO_TARGET_LABEL],
+                value=AUTO_TARGET_LABEL,
+                label="Target Paper (for Process Next Paper)",
+                interactive=True,
+            )
             with gr.Row():
                 next_btn = gr.Button("Process Next Paper", variant="primary")
                 all_btn = gr.Button("Process All Pending")
@@ -298,13 +305,14 @@ def build_app() -> gr.Blocks:
                 in_pr = sum(1 for it in items if it.status == "in_pr")
                 done = sum(1 for it in items if it.status == "done")
                 summary = f"**Queue:** `{len(todo)}` pending · `{in_pr}` in PR · `{done}` done · `{len(items)}` total"
-                return summary, _queue_to_rows(items), [it.to_dict() for it in items]
+                choices = [AUTO_TARGET_LABEL] + [f"{it.course_slug}/{it.paper_slug}" for it in todo]
+                return summary, _queue_to_rows(items), [it.to_dict() for it in items], gr.update(choices=choices, value=AUTO_TARGET_LABEL)
             except Exception as exc:
-                return f"**Queue error:** {exc}", [], []
+                return f"**Queue error:** {exc}", [], [], gr.update(choices=[AUTO_TARGET_LABEL], value=AUTO_TARGET_LABEL)
 
-        refresh_btn.click(_refresh_queue, [scans_repo_in, archive_repo_in, include_legacy_chk, auth_state], [queue_summary, queue_table, queue_state])
+        refresh_btn.click(_refresh_queue, [scans_repo_in, archive_repo_in, include_legacy_chk, auth_state], [queue_summary, queue_table, queue_state, paper_select])
 
-        def _run_queue(process_all: bool, srepo: str, arepo: str, inc_legacy: bool, resume: bool, mode_val: str, cpu: int, ram: float, gpu: int, ast: Dict):
+        def _run_queue(process_all: bool, srepo: str, arepo: str, inc_legacy: bool, resume: bool, mode_val: str, cpu: int, ram: float, gpu: int, selected_paper: str, ast: Dict):
             logs: List[str] = []
 
             def _log(msg: str) -> None:
@@ -318,7 +326,13 @@ def build_app() -> gr.Blocks:
                     yield "Queue is empty — no pending papers left!", None, "", {}, _queue_to_rows(items)
                     return
 
-                batch = todo if process_all else [todo[0]]
+                if process_all:
+                    batch = todo
+                elif selected_paper and selected_paper != AUTO_TARGET_LABEL:
+                    matched = [it for it in todo if f"{it.course_slug}/{it.paper_slug}" == selected_paper]
+                    batch = matched[:1] if matched else [todo[0]]
+                else:
+                    batch = [todo[0]]
                 plan = plan_resources(hw, cpu_cores=cpu, ram_limit_gb=ram, gpu_percent=gpu)
                 _log(f"Picked {len(batch)} paper(s) | Model: {plan.vlm_model} (GPU={'ON' if plan.use_gpu else 'CPU'})")
                 yield "\n".join(logs[-18:]), None, "", {}, _queue_to_rows(items)
@@ -362,12 +376,12 @@ def build_app() -> gr.Blocks:
 
         next_btn.click(
             lambda *a: _run_queue(False, *a),
-            [scans_repo_in, archive_repo_in, include_legacy_chk, resume_chk, mode_radio, cpu_sl, ram_sl, gpu_sl, auth_state],
+            [scans_repo_in, archive_repo_in, include_legacy_chk, resume_chk, mode_radio, cpu_sl, ram_sl, gpu_sl, paper_select, auth_state],
             [status_box, preview_img, preview_md, last_result_state, queue_table],
         )
         all_btn.click(
             lambda *a: _run_queue(True, *a),
-            [scans_repo_in, archive_repo_in, include_legacy_chk, resume_chk, mode_radio, cpu_sl, ram_sl, gpu_sl, auth_state],
+            [scans_repo_in, archive_repo_in, include_legacy_chk, resume_chk, mode_radio, cpu_sl, ram_sl, gpu_sl, paper_select, auth_state],
             [status_box, preview_img, preview_md, last_result_state, queue_table],
         )
 

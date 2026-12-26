@@ -176,14 +176,33 @@ def fetch_archive_catalog(
     branch: str = "main",
     timeout: int = 30,
 ) -> Dict[Tuple[str, str], Dict]:
-    """Fetch `data/catalog.json` via raw.githubusercontent.com (0 REST API calls)."""
-    url = f"{GITHUB_RAW_BASE}/{archive_repo.strip('/')}/{branch}/data/catalog.json"
-    resp = requests.get(url, timeout=timeout)
-    if resp.status_code == 404:
+    """Fetch `data/catalog.json` via raw.githubusercontent.com (0 REST API calls).
+
+    When `branch == "main"`, tries the live CI-published `index` branch first
+    and falls back cleanly to `main` if `index` does not exist yet.
+    """
+    branches = ["index", "main"] if branch == "main" else [branch]
+    last_err: Optional[Exception] = None
+    data = None
+    for br in branches:
+        url = f"{GITHUB_RAW_BASE}/{archive_repo.strip('/')}/{br}/data/catalog.json"
+        try:
+            resp = requests.get(url, timeout=timeout)
+        except Exception as exc:
+            last_err = exc
+            continue
+        if resp.status_code == 404:
+            continue
+        if resp.status_code >= 400:
+            last_err = RuntimeError(f"Failed to fetch catalog.json ({resp.status_code}): {resp.text[:300]}")
+            continue
+        data = resp.json()
+        break
+
+    if data is None:
+        if last_err is not None and branch != "main":
+            raise last_err
         return {}
-    if resp.status_code >= 400:
-        raise RuntimeError(f"Failed to fetch catalog.json ({resp.status_code}): {resp.text[:300]}")
-    data = resp.json()
     indexed: Dict[Tuple[str, str], Dict] = {}
     for course in data.get("courses", []):
         c_slug = str(course.get("course_slug", ""))

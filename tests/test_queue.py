@@ -124,3 +124,44 @@ def test_download_paper_images_uses_raw_endpoint(tmp_path):
         assert len(hashes) == 2 and all(len(h) == 64 for h in hashes)
         for call in mock_get.call_args_list:
             assert call.args[0].startswith("https://raw.githubusercontent.com/owner/scans/main/")
+
+
+def test_fetch_archive_catalog_prefers_index_and_falls_back_to_main():
+    from exam_ocr.queue import fetch_archive_catalog
+
+    idx_payload = {
+        "courses": [
+            {"course_slug": "CS2009-daa", "papers": [{"slug": "from-index", "pages": 1, "transcribed_by": "qwen2.5vl:3b"}]}
+        ]
+    }
+    main_payload = {
+        "courses": [
+            {"course_slug": "CS2009-daa", "papers": [{"slug": "from-main", "pages": 1, "transcribed_by": "qwen2.5vl:3b"}]}
+        ]
+    }
+
+    calls = []
+
+    def fake_index_ok(url, timeout=30):
+        calls.append(url)
+        if "/index/" in url:
+            return _mock_resp(200, idx_payload)
+        raise AssertionError(f"Should not fall back when index succeeds: {url}")
+
+    with patch("exam_ocr.queue.requests.get", side_effect=fake_index_ok):
+        cat = fetch_archive_catalog("owner/archive")
+        assert ("CS2009-daa", "from-index") in cat
+        assert len(calls) == 1 and "/index/" in calls[0]
+
+    calls2 = []
+
+    def fake_index_404(url, timeout=30):
+        calls2.append(url)
+        if "/index/" in url:
+            return _mock_resp(404)
+        return _mock_resp(200, main_payload)
+
+    with patch("exam_ocr.queue.requests.get", side_effect=fake_index_404):
+        cat2 = fetch_archive_catalog("owner/archive")
+        assert ("CS2009-daa", "from-main") in cat2
+        assert len(calls2) == 2 and "/index/" in calls2[0] and "/main/" in calls2[1]

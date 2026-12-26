@@ -5,6 +5,8 @@ __pycache__/
 *.egg-info/
 
 # OCR outputs & private scanned exam archives
+output/
+.env
 DAA Past Papers/
 OCR_Output/
 *.jpg

@@ -45,7 +45,8 @@ RUN uv pip install --system \
         --index-strategy unsafe-best-match \
         ".[ui]"
 
-RUN mkdir -p /app/output/workdir /cache
+RUN mkdir -p /app/output/workdir /cache/home /cache/huggingface /cache/paddle /cache/pix2text \
+    && chmod -R 1777 /app/output /cache
 
 EXPOSE 7860
 CMD ["exam-ocr", "ui", "--host", "0.0.0.0", "--port", "7860"]

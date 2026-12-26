@@ -23,6 +23,10 @@ docker compose -f compose.yaml up --build
 
 # NVIDIA GPU PC
 docker compose -f compose.yaml -f compose.gpu.yaml up --build
+
+# CPU-only / slow-network PC with local Ollama already running
+./start.sh --host-ollama
+# or: docker compose -f compose.yaml -f compose.host-ollama.yaml up --build
 ```
 Open `http://localhost:7860`, click **Refresh Queue**, then **Process Next Paper** (or **Process All Pending**).
 

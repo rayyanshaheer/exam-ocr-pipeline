@@ -91,6 +91,12 @@ def cmd_worker(args: argparse.Namespace) -> int:
         return 1
 
     todo = actionable_items(items, include_legacy_upgrades=args.include_legacy)
+    if args.paper:
+        want = args.paper.strip().lower()
+        todo = [
+            it for it in todo
+            if it.paper_slug.lower() == want or f"{it.course_slug}/{it.paper_slug}".lower() == want
+        ]
     if args.max_papers and args.max_papers > 0:
         todo = todo[: args.max_papers]
 
@@ -261,6 +267,60 @@ def cmd_vlm(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reconstruct(args: argparse.Namespace) -> int:
+    import json
+
+    from .reconstruct.extract import extract_exam_document
+    from .reconstruct.render import compile_exam_pdf
+    from .reconstruct.schema import ExamDocument
+
+    paper_dir = args.paper_dir.resolve()
+    out_dir = (args.out_dir or (paper_dir / "reconstructed")).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    scan_pages: List[Path] = []
+    if args.scans_dir and args.scans_dir.exists():
+        scan_pages = sorted(
+            p for p in args.scans_dir.resolve().iterdir()
+            if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+        )
+
+    if args.from_json:
+        doc = ExamDocument.from_dict(json.loads(args.from_json.read_text(encoding="utf-8")))
+        if args.preset != "auto":
+            doc.layout.preset = args.preset
+    else:
+        md_path = paper_dir / "paper.md"
+        paper_md = md_path.read_text(encoding="utf-8") if md_path.exists() else ""
+        meta: Dict = {}
+        meta_p = paper_dir / "meta.yaml"
+        if meta_p.exists():
+            for ln in meta_p.read_text(encoding="utf-8").splitlines():
+                if ":" in ln and not ln.startswith((" ", "#")):
+                    k, v = ln.split(":", 1)
+                    meta[k.strip()] = v.strip().strip('"')
+        doc = extract_exam_document(
+            paper_md=paper_md,
+            meta=meta,
+            scan_pages=scan_pages,
+            preset=args.preset,
+            use_vlm=args.vlm,
+            model=args.model,
+        )
+
+    layout_path = out_dir / "layout.json"
+    layout_path.write_text(json.dumps(doc.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+    res = compile_exam_pdf(doc, out_dir, source_pages=scan_pages or None, logo_dir=args.logo_dir)
+    if res.ok:
+        print(
+            f"RECONSTRUCTED OK: {res.pdf_path} ({res.page_count} page(s), "
+            f"overfull={len(res.overfull_warnings)}, fallback={res.used_fallback})"
+        )
+        return 0
+    print(f"RECONSTRUCT FAILED (tex written to {res.tex_path}):\n{res.error_tail}")
+    return 1
+
+
 def cmd_ui(args: argparse.Namespace) -> int:
     from .ui import launch_ui
 
@@ -288,6 +348,7 @@ def main() -> None:
     p_w.add_argument("--preset", choices=["eco", "balanced", "full"], default="balanced")
     p_w.add_argument("--mode", choices=["vlm", "hybrid", "fast"], default="vlm")
     p_w.add_argument("--max-papers", type=int, default=0, help="0 = process all pending papers")
+    p_w.add_argument("--paper", default=None, help="Process only this paper slug or course_slug/paper_slug")
     p_w.add_argument("--include-legacy", action="store_true")
     p_w.add_argument("--auto-pr", action="store_true", help="Open PRs automatically using EXAM_OCR_GITHUB_TOKEN")
     p_w.add_argument("--dry-run", action="store_true")
@@ -315,6 +376,21 @@ def main() -> None:
     p_vlm.add_argument("--no-pull", action="store_true")
     p_vlm.add_argument("--resume", action="store_true")
     p_vlm.set_defaults(func=cmd_vlm)
+
+    p_rec = sub.add_parser("reconstruct", help="Build layout-adaptive print-ready XeLaTeX PDF")
+    p_rec.add_argument("paper_dir", type=Path)
+    p_rec.add_argument(
+        "--preset",
+        choices=["auto", "fast_modern_two_col", "fast_classic_letterhead", "fast_compact_quiz", "generic_clean_exam"],
+        default="auto",
+    )
+    p_rec.add_argument("--scans-dir", type=Path, default=None)
+    p_rec.add_argument("--from-json", type=Path, default=None)
+    p_rec.add_argument("--out-dir", type=Path, default=None)
+    p_rec.add_argument("--logo-dir", type=Path, default=None)
+    p_rec.add_argument("--vlm", action="store_true")
+    p_rec.add_argument("--model", default="qwen2.5vl:3b")
+    p_rec.set_defaults(func=cmd_reconstruct)
 
     p_ui = sub.add_parser("ui", help="Launch local GitHub Auto-Queue Gradio web UI")
     p_ui.add_argument("--host", default="0.0.0.0")
