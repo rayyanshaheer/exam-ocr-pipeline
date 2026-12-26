@@ -9,8 +9,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from exam_ocr.engines.ollama_vlm import (
+    build_verify_prompt,
+    call_ollama_vision,
     extract_header_metadata_from_md,
     materialize_figures,
+    needs_verification_pass,
+    run_vlm_batch,
     scrub_vlm_markdown,
 )
 from exam_ocr.export_pdf import (
@@ -403,3 +407,61 @@ def test_materialize_figures_crops_real_scan(tmp_path: Path):
     assert created[0].exists() and created[0].stat().st_size > 1000
     assert "![Perceptron diagram](assets/fig_p03_01.png)" in out_md
     assert "[[FIGURE:" not in out_md
+
+
+def test_verify_pass_trigger_prompt_and_think_strip(tmp_path: Path):
+    assert needs_verification_pass("Define polymorphism in OOP. Explain briefly.") is False
+    assert needs_verification_pass("| A | B |\n| --- | --- |\n| 1 | 0 |") is True
+    assert needs_verification_pass("Assume learning rate η = 0.1") is True
+    assert needs_verification_pass("[[FIGURE: 10,20,300,400 | Graph]]") is True
+
+    vp = build_verify_prompt("Draft table", 1536, 2048)
+    assert "(1536x2048 pixels)" in vp
+    assert "Draft table" in vp
+    assert "DELETE any false figure tag" in vp
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self):
+            return json.dumps({
+                "message": {"content": "<think>checking cells</think>\n| A |\n| --- |\n| 1 |"}
+            }).encode("utf-8")
+
+    with patch("exam_ocr.engines.ollama_vlm.urllib.request.urlopen", return_value=_FakeResp()):
+        out = call_ollama_vision("http://127.0.0.1:11434", "qwen3-vl:32b", "b64data", img_size=(1536, 2048))
+    assert "<think>" not in out["text"]
+    assert out["text"] == "| A |\n| --- |\n| 1 |"
+
+    from PIL import Image
+
+    img_p = tmp_path / "page_01.jpg"
+    Image.new("RGB", (100, 100), color="white").save(img_p)
+    calls = []
+
+    def _fake_call(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return {"ok": True, "text": "| X1 | 0 |", "elapsed_sec": 1.0, "model": "qwen3-vl:32b"}
+        return {"ok": True, "text": "| X1 | 1 |", "elapsed_sec": 0.5, "model": "qwen3-vl:32b"}
+
+    with patch("exam_ocr.engines.ollama_vlm.call_ollama_vision", side_effect=_fake_call):
+        stats = run_vlm_batch(
+            target_root=tmp_path,
+            targets=[("page_01.jpg", img_p)],
+            model="qwen3-vl:32b",
+            max_dim=2048,
+            auto_pull=False,
+            verify_pass=True,
+        )
+    assert len(calls) == 2
+    assert calls[0]["num_ctx"] == 8192
+    assert calls[1]["prompt_override"] is not None
+    assert stats["elapsed_sec"] == 1.5
+    saved = json.loads((tmp_path / "OCR_Output" / "vlm" / "json" / "page_01.json").read_text(encoding="utf-8"))
+    assert saved["text"] == "| X1 | 1 |"
+    assert saved["verified_pass"] is True

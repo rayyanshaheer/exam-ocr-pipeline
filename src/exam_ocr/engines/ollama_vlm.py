@@ -38,9 +38,9 @@ Strict rules:
 3. Write ALL math expressions, Greek letters (\\eta, \\Delta, \\sigma, \\Omega, \\Theta), subscripts (x_0, W_i), superscripts (x_0^2), fractions, square roots, and recurrences in clean LaTeX using $...$ for inline and $$...$$ for display equations.
 4. Format ALL tabular data (grids, matrices, schedules, comparison tables) as valid GitHub-Flavored Markdown tables (`| Col 1 | Col 2 |` followed by `| --- | --- |`) with a blank line BEFORE and AFTER every table.
 5. Format ALL pseudocode, source code, and **Input / Output / Sample Input / Sample Output / Console trace boxes** inside fenced code blocks (```text ... ``` or ```cpp ... ```), preserving indentation and preceded by a standalone `**Input:**` or `**Output:**` label.
-6. Visual Diagrams / Figures: If the page contains ANY non-text visual diagram, graph, tree, state machine, perceptron, circuit, chessboard/grid graphic, or plot, do NOT draw ASCII art and do NOT fake it as an empty table. Instead emit a standalone placeholder line at its exact place in the question:
+6. Visual Diagrams / Figures: ONLY emit a figure tag when a visual diagram, graph, tree, state machine, perceptron, circuit, chessboard/grid graphic, or plot is ACTUALLY PRINTED on the image — NEVER emit a figure tag for blank answer space or "Draw an example..." questions. Do NOT draw ASCII art and do NOT fake it as an empty table. Emit a standalone placeholder line at its exact place in the question:
    [[FIGURE: x1,y1,x2,y2 | concise description]]
-   using integer pixel coordinates (x1, y1) top-left to (x2, y2) bottom-right {size_hint}, with generous padding around all labels.
+   using TIGHT integer pixel coordinates (x1, y1) top-left to (x2, y2) bottom-right {size_hint} around ONLY the graphic and its diagram labels, excluding surrounding question prose, equations above, and footers below.
 7. Do NOT solve the questions, add commentary, or repeat page footers like `Page 2 of 3`.
 8. If a genuinely printed word or symbol is smudged or unreadable, write [UNCLEAR] instead of guessing.
 9. Output ONLY the transcribed Markdown."""
@@ -142,6 +142,41 @@ def encode_image_b64(img_path: Path, max_dim: int = 1280) -> str:
     return b64
 
 
+def needs_verification_pass(md_text: str) -> bool:
+    """Return True when a page has tables, math/subscripts/Greek, or figures worth auditing."""
+    if not md_text:
+        return False
+    if "[[FIGURE:" in md_text or "![" in md_text:
+        return True
+    if re.search(r"(?m)^\s*\|.*\|\s*$", md_text):
+        return True
+    if re.search(r"[\$\\ηΔσΩΘαβγλμπΣθ]|_[A-Za-z0-9]|\^[A-Za-z0-9{]", md_text):
+        return True
+    return False
+
+
+def build_verify_prompt(
+    draft_md: str,
+    img_w: Optional[int] = None,
+    img_h: Optional[int] = None,
+) -> str:
+    size_hint = f"({img_w}x{img_h} pixels)" if img_w and img_h else ""
+    return f"""You are a strict university exam OCR auditor. Compare the DRAFT MARKDOWN below carefully against the attached exam paper image {size_hint} and fix EVERY error.
+
+Audit checklist:
+1. TABLES: Check every single cell (especially small 0/1 digits, blank cells, labels, and row alignment) against the printed image. Do NOT guess or leave a clearly printed digit blank.
+2. MATH & NUMBERS: Check every numeric tuple/vector (e.g., `(0.0, 0.0, 0.0)` — count the exact number of elements!), subscript (`w_0`, `x_0`), exponent (`x_0^2`), Greek symbol (`\\eta`, `\\Delta`, `\\sigma`, `\\Omega`, `\\Theta`), and equation term against the printed image.
+3. FIGURES: Audit every `[[FIGURE: x1,y1,x2,y2 | description]]` tag:
+   - DELETE any false figure tag placed on blank answer space or a "Draw an example..." prompt.
+   - TIGHTEN any box that includes surrounding question prose, equations above, or footers below so it wraps ONLY the printed graphic and its own labels.
+   - ADD a tight `[[FIGURE: x1,y1,x2,y2 | description]]` tag if any printed diagram, graph, chessboard/grid, or perceptron was missed.
+4. CLEANLINESS: Keep zero handwritten ink, zero student PII (Student Name, Roll No, Section, Signature even inside tables), zero fake `[UNCLEAR]` continuation headers, and zero duplicate `Page X of Y` footers.
+5. Output ONLY the corrected Markdown — no commentary, no explanations, no diff notes.
+
+DRAFT MARKDOWN:
+{draft_md}"""
+
+
 def call_ollama_vision(
     host: str,
     model: str,
@@ -151,14 +186,19 @@ def call_ollama_vision(
     num_thread: int = 6,
     num_gpu: int = -1,
     img_size: Optional[Tuple[int, int]] = None,
+    prompt_override: Optional[str] = None,
 ) -> Dict:
     url = f"{host.rstrip('/')}/api/chat"
-    prompt_text = build_prompt(img_size[0], img_size[1]) if img_size else PROMPT
+    prompt_text = (
+        prompt_override
+        if prompt_override is not None
+        else (build_prompt(img_size[0], img_size[1]) if img_size else PROMPT)
+    )
     options: Dict = {
         "temperature": 0.0,
         "num_ctx": num_ctx,
         "num_thread": num_thread,
-        "num_predict": 2048,
+        "num_predict": 4096,
     }
     if num_gpu >= 0:
         options["num_gpu"] = num_gpu
@@ -187,6 +227,7 @@ def call_ollama_vision(
         raw = json.loads(resp.read().decode("utf-8"))
     elapsed = time.time() - t0
     content = raw.get("message", {}).get("content", "").strip()
+    content = re.sub(r"^\s*<think>.*?</think>\s*", "", content, flags=re.S).strip()
     if content.startswith("```markdown") and content.endswith("```"):
         content = content[len("```markdown"):].strip()
         if content.endswith("```"):
@@ -395,7 +436,7 @@ def materialize_figures(
             except Exception:
                 return f"*[Figure: {desc}]*"
 
-        pad = 0.02
+        pad = 0.008
         nx1 = max(0.0, min(1.0, nx1 - pad))
         ny1 = max(0.0, min(1.0, ny1 - pad))
         nx2 = max(0.0, min(1.0, nx2 + pad))
@@ -606,9 +647,11 @@ def run_vlm_batch(
     timeout_sec: int = 600,
     resume: bool = True,
     auto_pull: bool = True,
+    verify_pass: bool = False,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
 ) -> Dict:
     base_host = (host or default_ollama_host()).rstrip("/")
+    eff_ctx = max(num_ctx, 8192) if (verify_pass or max_dim >= 1800) else num_ctx
     if auto_pull:
         ensure_model_pulled(
             model,
@@ -641,11 +684,31 @@ def run_vlm_batch(
                 model=model,
                 image_b64=img_b64,
                 timeout_sec=timeout_sec,
-                num_ctx=num_ctx,
+                num_ctx=eff_ctx,
                 num_thread=threads,
                 num_gpu=num_gpu,
                 img_size=(sent_w, sent_h),
             )
+            if verify_pass and needs_verification_pass(res["text"]):
+                logger.info("[%d/%d] Verifying %s (Pass 2) ...", idx, len(targets), rel)
+                try:
+                    v_res = call_ollama_vision(
+                        host=base_host,
+                        model=model,
+                        image_b64=img_b64,
+                        timeout_sec=timeout_sec,
+                        num_ctx=eff_ctx,
+                        num_thread=threads,
+                        num_gpu=num_gpu,
+                        prompt_override=build_verify_prompt(res["text"], sent_w, sent_h),
+                    )
+                    if v_res["text"] and len(v_res["text"]) >= len(res["text"]) * 0.4:
+                        res["text"] = v_res["text"]
+                        res["verified_pass"] = True
+                        res["verify_elapsed_sec"] = v_res["elapsed_sec"]
+                        res["elapsed_sec"] = round(res["elapsed_sec"] + v_res["elapsed_sec"], 2)
+                except Exception as vexc:
+                    logger.warning("[%d/%d] Pass-2 verify skipped for %s (keeping Pass 1): %s", idx, len(targets), rel, vexc)
             res["source_relpath"] = rel
             res["sent_width"] = sent_w
             res["sent_height"] = sent_h

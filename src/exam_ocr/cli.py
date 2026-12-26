@@ -102,7 +102,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
     vlm_max_dim = args.max_dim or plan.vlm_max_dim
 
     print(f"Hardware: {hw.summary_line()}")
-    print(f"Worker Plan ({args.preset}): model={vlm_model}, max_dim={vlm_max_dim}, GPU={'ON' if plan.use_gpu else 'CPU'}")
+    print(f"Worker Plan ({args.preset}): model={vlm_model}, max_dim={vlm_max_dim}, verify={args.verify}, GPU={'ON' if plan.use_gpu else 'CPU'}")
 
     try:
         items = compute_queue(
@@ -206,6 +206,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
                 num_ctx=plan.vlm_num_ctx,
                 resume=True,
                 auto_pull=True,
+                verify_pass=bool(args.verify),
             )
 
         vlm_mds = sorted((run_dir / "OCR_Output" / "vlm" / "by_paper").glob("*.md")) if (run_dir / "OCR_Output" / "vlm" / "by_paper").exists() else []
@@ -537,6 +538,7 @@ def main() -> None:
     p_w.add_argument("--order", choices=["asc", "desc"], default="asc", help="Process queue forward or reverse")
     p_w.add_argument("--model", default=None, help="Override auto-selected Ollama VLM model")
     p_w.add_argument("--max-dim", type=int, default=None, help="Override auto-selected image longest edge")
+    p_w.add_argument("--verify", action="store_true", help="Run Pass-2 VLM self-verification on table/math/diagram pages")
     p_w.add_argument("--skip-pdf", action="store_true", help="Skip XeLaTeX PDF generation")
     p_w.add_argument("--include-legacy", action="store_true")
     p_w.add_argument("--auto-pr", action="store_true", help="Open PRs automatically using EXAM_OCR_GITHUB_TOKEN")
