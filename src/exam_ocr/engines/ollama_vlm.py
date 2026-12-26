@@ -26,8 +26,8 @@ PRIORITY_PREFIXES = ("Finals/", "Sessional_1/", "Sessional_2/")
 PROMPT = """Transcribe this printed university exam paper image verbatim into clean Markdown.
 
 Strict rules:
-1. Ignore handwritten pen ticks, checkmarks, underlines, doodles, margin scribbles, and redaction boxes.
-2. Preserve exact header metadata (course name, code, date, instructor(s), time, total marks, total questions), CLO headings, exact printed question labels (do NOT renumber Q1..Q6 or turn CLO lines into questions), and marks ([10 marks]).
+1. Ignore ALL handwritten ink: pen ticks, checkmarks, underlines, doodles, margin scribbles, redaction boxes, handwritten student names/roll numbers/sections/grades, and handwritten solutions.
+2. Preserve exact printed header metadata (course name, code, date, instructor(s), time, total marks, total questions), CLO headings, exact printed question labels (do NOT renumber Q1..Q6 or turn CLO lines into questions), and marks ([10 marks]).
 3. Write ALL math expressions, recurrences, asymptotic symbols (O, \\Omega, \\Theta), fractions, square roots, superscripts, and subscripts in clean LaTeX using $...$ for inline and $$...$$ for display equations.
 4. Format tables as Markdown tables.
 5. Format pseudocode / code inside fenced code blocks (```text ... ```) preserving indentation.
@@ -250,8 +250,9 @@ def write_vlm_markdowns(target_root: Path) -> None:
     for slug, pages in sorted(grouped.items()):
         pages.sort(key=lambda x: x["source_relpath"])
         folder = Path(pages[0]["source_relpath"]).parent.as_posix()
-        lines = [f"# {folder}", ""]
-        for pg in pages:
+        heading = target_root.name if folder in ("", ".") else folder
+        lines = [f"# {heading}", ""]
+        for idx, pg in enumerate(pages):
             name = Path(pg["source_relpath"]).name
             lines.append(f"## {name} (`{pg['source_relpath']}`)")
             lines.append(
@@ -259,10 +260,11 @@ def write_vlm_markdowns(target_root: Path) -> None:
             )
             lines.append("")
             lines.append(pg["text"].strip())
+            if idx < len(pages) - 1:
+                lines.append("")
+                lines.append("---")
             lines.append("")
-            lines.append("---")
-            lines.append("")
-        (by_paper_dir / f"{slug}.md").write_text("\n".join(lines), encoding="utf-8")
+        (by_paper_dir / f"{slug}.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
 
 def run_vlm_batch(
