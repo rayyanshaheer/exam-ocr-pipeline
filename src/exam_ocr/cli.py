@@ -1,0 +1,329 @@
+"""Unified CLI entrypoint: `exam-ocr doctor | queue | worker | run | vlm | ui`."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import time
+from pathlib import Path
+from typing import Dict, List
+
+from .clean import clean_image
+from .engines.ollama_vlm import check_ollama_health, default_ollama_host, list_targets, run_vlm_batch
+from .export_pdf import render_md_to_pdf
+from .github_pr import GitHubError, build_meta_yaml, build_pr_zip, commit_files_and_open_pr, queue_branch_name
+from .hardware import detect_hardware, estimate_eta, plan_resources
+from .queue import actionable_items, compute_queue, download_paper_images, infer_metadata_from_slug
+from .run_pipeline import discover_images, run_staged
+
+DEFAULT_ARCHIVE_REPO = os.environ.get("EXAM_OCR_ARCHIVE_REPO", "rayyanshaheer/fast-nuces-peshawar-past-papers")
+DEFAULT_SCANS_REPO = os.environ.get("EXAM_OCR_SCANS_REPO", "rayyanshaheer/fast-nuces-peshawar-past-papers-scans")
+DEFAULT_WORK_DIR = Path(os.environ.get("EXAM_OCR_WORK_DIR", "/app/output/workdir"))
+
+
+def _parse_repo(repo_str: str) -> tuple[str, str]:
+    s = repo_str.strip().strip("/")
+    if "/" not in s:
+        raise ValueError(f"Expected 'owner/repo', got: {repo_str}")
+    owner, repo = s.split("/", 1)
+    return owner.strip(), repo.strip()
+
+
+def cmd_doctor(_args: argparse.Namespace) -> int:
+    hw = detect_hardware()
+    plan = plan_resources(hw, preset="balanced")
+    print("=== Hardware Detected ===")
+    print(f"  {hw.summary_line()}")
+    print("=== Balanced Plan ===")
+    print(f"  clean_workers={plan.clean_workers}, tess_workers={plan.tess_workers}")
+    print(f"  paddle_workers={plan.paddle_workers}, p2t_workers={plan.p2t_workers}")
+    print(f"  vlm_model={plan.vlm_model} (max_dim={plan.vlm_max_dim}, use_gpu={plan.use_gpu})")
+    print("=== Tools ===")
+    for tool in ("tesseract", "pandoc", "xelatex", "pdftoppm", "google-chrome", "nvidia-smi"):
+        found = shutil.which(tool)
+        print(f"  {'OK' if found else 'MISSING':7s} {tool}" + (f" -> {found}" if found else ""))
+    ok, models = check_ollama_health()
+    host = default_ollama_host()
+    print(f"  {'OK' if ok else 'OFFLINE':7s} ollama -> {host}" + (f" (models: {models})" if models else ""))
+    return 0
+
+
+def cmd_queue(args: argparse.Namespace) -> int:
+    token = os.environ.get("EXAM_OCR_GITHUB_TOKEN") or None
+    try:
+        items = compute_queue(
+            scans_repo=args.scans_repo,
+            archive_repo=args.archive_repo,
+            include_legacy_upgrades=args.include_legacy,
+            token=token,
+        )
+    except Exception as exc:
+        print(f"Could not fetch queue ({args.scans_repo} vs {args.archive_repo}): {exc}")
+        return 1
+
+    print(f"{'STATUS':11s} {'COURSE':10s} {'PAGES':>5s}  {'PAPER SLUG'}")
+    print("-" * 72)
+    for it in items:
+        print(f"{it.status:11s} {it.course_code:10s} {it.page_count:5d}  {it.paper_slug}")
+    todo = actionable_items(items, include_legacy_upgrades=args.include_legacy)
+    print(f"\nTotal: {len(items)} paper(s) | Actionable: {len(todo)}")
+    return 0
+
+
+def cmd_worker(args: argparse.Namespace) -> int:
+    hw = detect_hardware()
+    plan = plan_resources(hw, preset=args.preset)
+    token = os.environ.get("EXAM_OCR_GITHUB_TOKEN") or None
+
+    print(f"Hardware: {hw.summary_line()}")
+    print(f"Worker Plan ({args.preset}): model={plan.vlm_model}, max_dim={plan.vlm_max_dim}, GPU={'ON' if plan.use_gpu else 'CPU'}")
+
+    try:
+        items = compute_queue(
+            scans_repo=args.scans_repo,
+            archive_repo=args.archive_repo,
+            include_legacy_upgrades=args.include_legacy,
+            token=token,
+        )
+    except Exception as exc:
+        print(f"Queue fetch failed: {exc}")
+        return 1
+
+    todo = actionable_items(items, include_legacy_upgrades=args.include_legacy)
+    if args.max_papers and args.max_papers > 0:
+        todo = todo[: args.max_papers]
+
+    if not todo:
+        print("Queue is empty — every paper in scans repo is already OCR'd or in an open PR!")
+        return 0
+
+    print(f"Found {len(todo)} pending paper(s) to process.")
+    if args.dry_run:
+        for it in todo:
+            print(f"  [DRY-RUN] {it.status} | {it.course_slug}/{it.paper_slug} ({it.page_count} pg) ETA={estimate_eta(it.page_count, plan, args.mode)}")
+        return 0
+
+    for idx, item in enumerate(todo, 1):
+        meta_guess = infer_metadata_from_slug(item.course_slug, item.paper_slug)
+        run_dir = args.work_dir / item.course_slug / item.paper_slug
+        raw_dir = run_dir / "raw"
+        print(f"\n=== [{idx}/{len(todo)}] Downloading {item.course_slug}/{item.paper_slug} ({item.page_count} pg) ===")
+        local_imgs, hashes = download_paper_images(args.scans_repo, item, raw_dir)
+
+        cleaned_dir = run_dir / "OCR_Output" / "cleaned_images"
+        targets = []
+        for p in sorted(local_imgs):
+            c_out = cleaned_dir / f"{p.stem}_color.jpg"
+            g_out = cleaned_dir / f"{p.stem}_gray.png"
+            clean_image(p, c_out, g_out, suppress_ink=True)
+            targets.append((p.name, c_out))
+
+        transcribed_by = plan.vlm_model
+        if args.mode in ("fast", "hybrid"):
+            res = run_staged(
+                target_root=raw_dir,
+                images=local_imgs,
+                suppress_ink=True,
+                skip_pix2text=False,
+                resume=True,
+                clean_workers=plan.clean_workers,
+                tess_workers=plan.tess_workers,
+                paddle_workers=plan.paddle_workers,
+                p2t_workers=plan.p2t_workers,
+            )
+            transcribed_by = "paddleocr+pix2text"
+            if args.mode == "hybrid":
+                flagged_stems = {Path(f).stem for f in res["flagged_pages"]}
+                targets = [(rel, p) for rel, p in targets if Path(rel).stem in flagged_stems]
+                transcribed_by = f"hybrid({plan.vlm_model})"
+            else:
+                targets = []
+
+        if targets:
+            run_vlm_batch(
+                target_root=run_dir,
+                targets=targets,
+                model=plan.vlm_model,
+                max_dim=plan.vlm_max_dim,
+                threads=plan.ollama_threads,
+                num_gpu=plan.vlm_num_gpu,
+                num_ctx=plan.vlm_num_ctx,
+                resume=True,
+                auto_pull=True,
+            )
+
+        vlm_mds = sorted((run_dir / "OCR_Output" / "vlm" / "by_paper").glob("*.md")) if (run_dir / "OCR_Output" / "vlm" / "by_paper").exists() else []
+        ocr_md = raw_dir / "OCR_Output" / "ALL_PAPERS_OCR.md"
+        if vlm_mds:
+            paper_md_text = "\n\n---\n\n".join(p.read_text(encoding="utf-8") for p in vlm_mds).strip() + "\n"
+        elif ocr_md.exists():
+            paper_md_text = ocr_md.read_text(encoding="utf-8")
+        else:
+            paper_md_text = f"# {item.course_code} — {item.paper_slug}\n\n[UNCLEAR]\n"
+
+        pdf_path = run_dir / "paper.pdf"
+        render_md_to_pdf(
+            paper_md_text,
+            pdf_path,
+            title=f"{meta_guess['course_code']} — {item.paper_slug}",
+            header_extra=", ".join(meta_guess["instructors"]),
+        )
+        raw_url = f"https://github.com/{args.scans_repo}/tree/main/courses/{item.course_slug}/{item.paper_slug}"
+        meta_yaml = build_meta_yaml(
+            course_code=meta_guess["course_code"],
+            course_title=meta_guess["course_title"],
+            campus=meta_guess["campus"],
+            paper_slug=item.paper_slug,
+            year=meta_guess["year"],
+            semester=meta_guess["semester"],
+            exam=meta_guess["exam"],
+            instructors=meta_guess["instructors"],
+            pages=len(local_imgs),
+            transcribed_by=transcribed_by,
+            verified=False,
+            raw_scans_url=raw_url,
+            hashes=hashes,
+        )
+
+        base = f"courses/{item.course_slug}/papers/{item.paper_slug}"
+        archive_files: Dict[str, bytes] = {
+            f"{base}/meta.yaml": meta_yaml.encode("utf-8"),
+            f"{base}/paper.md": paper_md_text.encode("utf-8"),
+        }
+        if pdf_path.exists():
+            archive_files[f"{base}/paper.pdf"] = pdf_path.read_bytes()
+
+        if args.auto_pr and token:
+            a_owner, a_repo = _parse_repo(args.archive_repo)
+            branch = queue_branch_name(item.course_slug, item.paper_slug)
+            try:
+                pr_url = commit_files_and_open_pr(
+                    token=token,
+                    upstream_owner=a_owner,
+                    upstream_repo=a_repo,
+                    files=archive_files,
+                    branch_name=branch,
+                    commit_message=f"OCR {item.course_code} {item.paper_slug}",
+                    pr_title=f"OCR {item.course_code}: {item.paper_slug}",
+                    pr_body=f"Auto-processed via `exam-ocr worker` (`{transcribed_by}`). Raw scans: {raw_url}",
+                )
+                print(f"Opened PR: {pr_url}")
+            except GitHubError as exc:
+                print(f"PR failed (saving ZIP instead): {exc}")
+                build_pr_zip(archive_files, {}, run_dir / f"PR_READY_{item.paper_slug}.zip")
+        else:
+            zip_out = build_pr_zip(archive_files, {}, run_dir / f"PR_READY_{item.paper_slug}.zip")
+            print(f"Saved PR-ready bundle: {zip_out}")
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    hw = detect_hardware()
+    plan = plan_resources(hw, cpu_cores=args.cpu, ram_limit_gb=args.ram_gb, gpu_percent=args.gpu, preset=args.preset)
+    target_root = args.target_folder.resolve()
+    images = discover_images(target_root, samples=args.samples)
+    print(f"Hardware: {hw.summary_line()}")
+    print(f"Plan ({args.preset}): paddle={plan.paddle_workers}, p2t={plan.p2t_workers}, clean/tess={plan.clean_workers}, ETA={estimate_eta(len(images), plan, 'fast')}")
+    run_staged(
+        target_root=target_root,
+        images=images,
+        suppress_ink=not args.no_suppress_ink,
+        skip_pix2text=args.skip_pix2text,
+        resume=args.resume,
+        clean_workers=plan.clean_workers,
+        tess_workers=plan.tess_workers,
+        paddle_workers=plan.paddle_workers,
+        p2t_workers=plan.p2t_workers,
+    )
+    return 0
+
+
+def cmd_vlm(args: argparse.Namespace) -> int:
+    hw = detect_hardware()
+    plan = plan_resources(hw, preset=args.preset)
+    target_root = args.target_folder.resolve()
+    targets = list_targets(target_root, args.mode, args.samples)
+    model = args.model or plan.vlm_model
+    print(f"Hardware: {hw.summary_line()}")
+    print(f"VLM: model={model}, max_dim={plan.vlm_max_dim}, pages={len(targets)}, ETA={estimate_eta(len(targets), plan, 'vlm')}")
+    run_vlm_batch(
+        target_root=target_root,
+        targets=targets,
+        host=args.host or default_ollama_host(),
+        model=model,
+        max_dim=plan.vlm_max_dim,
+        threads=plan.ollama_threads,
+        num_gpu=plan.vlm_num_gpu,
+        resume=args.resume,
+        auto_pull=not args.no_pull,
+    )
+    return 0
+
+
+def cmd_ui(args: argparse.Namespace) -> int:
+    from .ui import launch_ui
+
+    launch_ui(server_name=args.host, server_port=args.port)
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="exam-ocr", description="100% offline exam OCR & GitHub auto-queue CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_doc = sub.add_parser("doctor", help="Inspect CPU/RAM/GPU, external tools, and Ollama status")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    p_q = sub.add_parser("queue", help="Show pending / in-PR / legacy / done papers from GitHub")
+    p_q.add_argument("--scans-repo", default=DEFAULT_SCANS_REPO)
+    p_q.add_argument("--archive-repo", default=DEFAULT_ARCHIVE_REPO)
+    p_q.add_argument("--include-legacy", action="store_true")
+    p_q.set_defaults(func=cmd_queue)
+
+    p_w = sub.add_parser("worker", help="Auto-fetch pending papers from scans repo and process them")
+    p_w.add_argument("--scans-repo", default=DEFAULT_SCANS_REPO)
+    p_w.add_argument("--archive-repo", default=DEFAULT_ARCHIVE_REPO)
+    p_w.add_argument("--work-dir", type=Path, default=DEFAULT_WORK_DIR)
+    p_w.add_argument("--preset", choices=["eco", "balanced", "full"], default="balanced")
+    p_w.add_argument("--mode", choices=["vlm", "hybrid", "fast"], default="vlm")
+    p_w.add_argument("--max-papers", type=int, default=0, help="0 = process all pending papers")
+    p_w.add_argument("--include-legacy", action="store_true")
+    p_w.add_argument("--auto-pr", action="store_true", help="Open PRs automatically using EXAM_OCR_GITHUB_TOKEN")
+    p_w.add_argument("--dry-run", action="store_true")
+    p_w.set_defaults(func=cmd_worker)
+
+    p_run = sub.add_parser("run", help="Run local staged Clean + Tesseract + PaddleOCR + Pix2Text pipeline")
+    p_run.add_argument("target_folder", type=Path)
+    p_run.add_argument("--preset", choices=["eco", "balanced", "full"], default="balanced")
+    p_run.add_argument("--cpu", type=int, default=None)
+    p_run.add_argument("--ram-gb", type=float, default=None)
+    p_run.add_argument("--gpu", type=int, default=None)
+    p_run.add_argument("--samples", nargs="+", default=None)
+    p_run.add_argument("--no-suppress-ink", action="store_true")
+    p_run.add_argument("--skip-pix2text", action="store_true")
+    p_run.add_argument("--resume", action="store_true")
+    p_run.set_defaults(func=cmd_run)
+
+    p_vlm = sub.add_parser("vlm", help="Run local Ollama Qwen2.5-VL transcription (auto-selects 3b/7b)")
+    p_vlm.add_argument("target_folder", type=Path)
+    p_vlm.add_argument("--preset", choices=["eco", "balanced", "full"], default="balanced")
+    p_vlm.add_argument("--mode", choices=["priority", "all"], default="all")
+    p_vlm.add_argument("--model", default=None)
+    p_vlm.add_argument("--host", default=None)
+    p_vlm.add_argument("--samples", nargs="+", default=None)
+    p_vlm.add_argument("--no-pull", action="store_true")
+    p_vlm.add_argument("--resume", action="store_true")
+    p_vlm.set_defaults(func=cmd_vlm)
+
+    p_ui = sub.add_parser("ui", help="Launch local GitHub Auto-Queue Gradio web UI")
+    p_ui.add_argument("--host", default="0.0.0.0")
+    p_ui.add_argument("--port", type=int, default=7860)
+    p_ui.set_defaults(func=cmd_ui)
+
+    args = parser.parse_args()
+    raise SystemExit(args.func(args))
+
+
+if __name__ == "__main__":
+    main()

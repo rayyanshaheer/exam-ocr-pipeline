@@ -1,0 +1,13 @@
+.venv/
+.git/
+__pycache__/
+*.py[cod]
+input/
+output/
+OCR_Output/
+tests/
+*.jpg
+*.jpeg
+*.png
+*.pdf
+*.zip

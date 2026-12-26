@@ -1,0 +1,12 @@
+course_code: COURSE_CODE
+course_title: Course Title Here
+campus: Peshawar
+priority_folders:
+  - Finals
+  - Sessional_1
+  - Sessional_2
+legacy_folders:
+  - Unknowns_Legacy
+topics:
+  - name: Example Topic
+    pattern: '\b(example|keyword)\b'

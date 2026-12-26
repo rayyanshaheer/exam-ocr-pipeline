@@ -1,0 +1,22 @@
+# Python & venv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# OCR outputs & private scanned exam archives
+DAA Past Papers/
+OCR_Output/
+*.jpg
+*.jpeg
+*.png
+*.webp
+
+# LaTeX build artifacts
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz

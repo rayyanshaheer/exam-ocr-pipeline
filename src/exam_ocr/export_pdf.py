@@ -1,0 +1,295 @@
+"""Build clean, print-ready joined PDFs per paper + master ALL_PAPERS_JOINED.pdf.
+
+Produces:
+  OCR_Output/pdfs/by_paper/<slug>.pdf          — searchable Markdown+LaTeX PDF (joined per paper)
+  OCR_Output/pdfs/by_paper_images/<slug>.pdf   — cleaned exam page images joined per paper (instant via PyMuPDF)
+  OCR_Output/pdfs/ALL_PAPERS_JOINED.pdf        — single master searchable PDF of all papers
+
+Prefers Qwen2.5-VL-3B transcription (`OCR_Output/vlm/json/`) whenever available,
+falling back cleanly to the multi-engine PaddleOCR + Pix2Text output (`OCR_Output/json/`).
+Uses Pandoc + XeLaTeX for crisp math typesetting, with automatic plain-Markdown
+fallback if a noisy OCR fragment triggers a LaTeX syntax error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import logging
+import re
+import subprocess
+from collections import defaultdict
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+import pymupdf
+
+PRIORITY_ORDER = ["Finals", "Sessional_1", "Sessional_2", "Unknowns_Legacy"]
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%H:%M:%S",
+)
+logger = logging.getLogger("build_pdfs")
+
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def paper_slug_for(rel: str) -> str:
+    parent = Path(rel).parent.as_posix()
+    return "root" if parent in ("", ".") else parent.replace("/", "__")
+
+
+def sort_key_folder(folder: str) -> Tuple[int, str]:
+    top = folder.split("/")[0]
+    prio = PRIORITY_ORDER.index(top) if top in PRIORITY_ORDER else len(PRIORITY_ORDER)
+    return (prio, folder)
+
+
+def clean_md_for_pandoc(md: str) -> str:
+    md = _CTRL_RE.sub("", md)
+    # Strip HTML review comments so PDF stays clean for reading/studying.
+    md = re.sub(r"<!--\s*REVIEW:.*?-->", "", md)
+    # Normalize weird Unicode math symbols XeLaTeX handles poorly in default font.
+    replacements = {
+        "Ω": r"$\Omega$",
+        "Θ": r"$\Theta$",
+        "√": r"$\sqrt{}$",
+        "≤": r"$\le$",
+        "≥": r"$\ge$",
+        "≠": r"$\neq$",
+        "×": r"$\times$",
+        "→": r"$\to$",
+        "←": r"$\leftarrow$",
+        "∈": r"$\in$",
+        "∀": r"$\forall$",
+        "∃": r"$\exists$",
+    }
+    # Only replace outside already-math or code? Keep safe simple replacements for non-dollar lines.
+    out_lines = []
+    in_code = False
+    for line in md.splitlines():
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            out_lines.append(line)
+            continue
+        if in_code or "$" in line:
+            out_lines.append(line)
+            continue
+        for k, v in replacements.items():
+            line = line.replace(k, v)
+        out_lines.append(line)
+    return "\n".join(out_lines)
+
+
+def load_all_pages(target_root: Path) -> Dict[str, List[Dict]]:
+    """Collect best available text per page grouped by paper folder."""
+    json_root = target_root / "OCR_Output" / "json"
+    vlm_root = target_root / "OCR_Output" / "vlm" / "json"
+    cleaned_root = target_root / "OCR_Output" / "cleaned_images"
+
+    grouped: Dict[str, List[Dict]] = defaultdict(list)
+    for jf in sorted(json_root.rglob("*.json")):
+        if "_cache" in jf.parts:
+            continue
+        data = json.loads(jf.read_text(encoding="utf-8"))
+        summary = data["summary"]
+        rel = summary["source_relpath"]
+        stem = Path(rel).with_suffix("").as_posix()
+
+        vlm_jf = vlm_root / f"{stem}.json"
+        if vlm_jf.exists():
+            vd = json.loads(vlm_jf.read_text(encoding="utf-8"))
+            if vd.get("ok") and vd.get("text", "").strip():
+                text = vd["text"].strip()
+                engine = vd.get("model", "qwen2.5vl:3b")
+            else:
+                text = summary["markdown"].strip()
+                engine = "paddleocr+pix2text"
+        else:
+            text = summary["markdown"].strip()
+            engine = "paddleocr+pix2text"
+
+        color_path = cleaned_root / f"{stem}_color.jpg"
+        gray_path = cleaned_root / f"{stem}_gray.png"
+        grouped[summary["paper_folder"]].append(
+            {
+                "source_relpath": rel,
+                "page_name": Path(rel).name,
+                "paper_folder": summary["paper_folder"],
+                "paper_slug": summary["paper_slug"],
+                "text": text,
+                "engine": engine,
+                "color_path": color_path if color_path.exists() else None,
+                "gray_path": gray_path if gray_path.exists() else None,
+            }
+        )
+
+    for folder in grouped:
+        grouped[folder].sort(key=lambda x: x["source_relpath"])
+    return grouped
+
+
+def build_image_pdf(pages: List[Dict], out_pdf: Path) -> None:
+    """Join cleaned color page images into one crisp PDF per paper via PyMuPDF."""
+    out_pdf.parent.mkdir(parents=True, exist_ok=True)
+    doc = pymupdf.open()
+    for pg in pages:
+        img_p = pg["color_path"] or pg["gray_path"]
+        if not img_p:
+            continue
+        img_doc = pymupdf.open(str(img_p))
+        pdf_bytes = img_doc.convert_to_pdf()
+        img_doc.close()
+        src_pdf = pymupdf.open("pdf", pdf_bytes)
+        doc.insert_pdf(src_pdf)
+        src_pdf.close()
+    if doc.page_count > 0:
+        doc.save(str(out_pdf), deflate=True)
+    doc.close()
+
+
+def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str = "") -> bool:
+    """Render Markdown+LaTeX -> PDF via Pandoc+XeLaTeX; fallback to Chrome HTML if LaTeX fails."""
+    out_pdf.parent.mkdir(parents=True, exist_ok=True)
+    tmp_md = out_pdf.with_suffix(".tmp.md")
+    tmp_md.write_text(md_text, encoding="utf-8")
+
+    # Attempt 1: Pandoc + XeLaTeX (best math rendering)
+    cmd = [
+        "pandoc",
+        str(tmp_md),
+        "-f", "markdown-implicit_figures",
+        "--pdf-engine=xelatex",
+        "-V", "geometry:margin=0.7in",
+        "-V", "fontsize=10pt",
+        "-V", "colorlinks=true",
+        "-V", f"title={title}",
+        "--metadata", f"subtitle={header_extra}",
+        "-o", str(out_pdf),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90, check=False)
+    if proc.returncode == 0 and out_pdf.exists() and out_pdf.stat().st_size > 1000:
+        tmp_md.unlink(missing_ok=True)
+        return True
+
+    # Attempt 2: Pandoc -> HTML (no TeX dependency errors) -> headless Chrome PDF
+    logger.warning("XeLaTeX failed on %s (%s); falling back to Chrome HTML->PDF", out_pdf.name, (proc.stderr or "")[:120].strip())
+    html_file = out_pdf.with_suffix(".tmp.html")
+    css = """
+    body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 10.5pt; line-height: 1.45; margin: 0.6in; color: #1a1a1a; }
+    h1 { font-size: 18pt; border-bottom: 2px solid #2b4c7e; padding-bottom: 4px; color: #1d3557; }
+    h2 { font-size: 13pt; margin-top: 18px; color: #2b4c7e; border-bottom: 1px solid #d0d7de; padding-bottom: 2px; }
+    h3, h4 { font-size: 11pt; color: #333; margin-top: 12px; }
+    table { border-collapse: collapse; margin: 10px 0; width: 100%; font-size: 9.5pt; }
+    th, td { border: 1px solid #888; padding: 5px 8px; text-align: left; }
+    th { background: #eef2f7; font-weight: 600; }
+    pre, code { font-family: 'DejaVu Sans Mono', monospace; font-size: 9pt; background: #f6f8fa; }
+    pre { padding: 8px 10px; border: 1px solid #d0d7de; border-radius: 4px; overflow-x: auto; }
+    hr { border: none; border-top: 1px solid #ccc; margin: 16px 0; }
+    .meta { color: #555; font-size: 9pt; font-style: italic; margin-bottom: 8px; }
+    @page { size: A4; margin: 14mm; }
+    """
+    html_proc = subprocess.run(
+        ["pandoc", str(tmp_md), "-f", "markdown-implicit_figures", "-t", "html5", "--standalone", "--metadata", f"title={html.escape(title)}"],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    if html_proc.returncode == 0:
+        body_html = html_proc.stdout.replace("</head>", f"<style>{css}</style></head>")
+    else:
+        body_html = f"<html><head><style>{css}</style></head><body><h1>{html.escape(title)}</h1><pre>{html.escape(md_text)}</pre></body></html>"
+    html_file.write_text(body_html, encoding="utf-8")
+
+    chrome_proc = subprocess.run(
+        [
+            "google-chrome",
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--no-pdf-header-footer",
+            f"--print-to-pdf={out_pdf}",
+            html_file.as_uri(),
+        ],
+        capture_output=True, text=True, timeout=90, check=False,
+    )
+    tmp_md.unlink(missing_ok=True)
+    html_file.unlink(missing_ok=True)
+    return chrome_proc.returncode == 0 and out_pdf.exists()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build joined per-paper PDFs")
+    parser.add_argument("target_folder", type=Path)
+    args = parser.parse_args()
+
+    target_root = args.target_folder.resolve()
+    pdf_root = target_root / "OCR_Output" / "pdfs"
+    by_paper_pdf = pdf_root / "by_paper"
+    by_paper_img_pdf = pdf_root / "by_paper_images"
+    by_paper_pdf.mkdir(parents=True, exist_ok=True)
+    by_paper_img_pdf.mkdir(parents=True, exist_ok=True)
+
+    grouped = load_all_pages(target_root)
+    folders = sorted(grouped.keys(), key=sort_key_folder)
+
+    logger.info("Building joined PDFs for %d paper folders...", len(folders))
+    merged_text_pdfs: List[Path] = []
+    merged_img_pdfs: List[Path] = []
+
+    for folder in folders:
+        pages = grouped[folder]
+        slug = pages[0]["paper_slug"]
+        pretty_title = folder.replace("/", " — ").replace("_", " ")
+
+        # 1. Joined cleaned-image PDF (instant, exact visual fidelity)
+        img_pdf = by_paper_img_pdf / f"{slug}_images.pdf"
+        build_image_pdf(pages, img_pdf)
+        merged_img_pdfs.append(img_pdf)
+
+        # 2. Joined searchable text+LaTeX PDF
+        md_parts: List[str] = []
+        vlm_count = sum(1 for p in pages if "qwen" in p["engine"].lower())
+        header_extra = f"{len(pages)} pages | VLM-transcribed: {vlm_count}/{len(pages)}"
+        for i, pg in enumerate(pages):
+            if i > 0:
+                md_parts.append("\n\\newpage\n")
+            md_parts.append(f"## Page {i + 1} — `{pg['page_name']}`")
+            md_parts.append(f"_Engine: {pg['engine']}_\n")
+            md_parts.append(clean_md_for_pandoc(pg["text"]))
+            md_parts.append("")
+
+        out_pdf = by_paper_pdf / f"{slug}.pdf"
+        ok = render_md_to_pdf("\n".join(md_parts), out_pdf, title=pretty_title, header_extra=header_extra)
+        logger.info("  [%s] %s (%d pages, VLM=%d) -> %s", "OK" if ok else "FAIL", slug, len(pages), vlm_count, out_pdf.name)
+        if ok:
+            merged_text_pdfs.append(out_pdf)
+
+    # 3. Merge into one master searchable joined PDF
+    master_pdf = pdf_root / "ALL_PAPERS_JOINED.pdf"
+    master_doc = pymupdf.open()
+    for p in merged_text_pdfs:
+        src = pymupdf.open(str(p))
+        master_doc.insert_pdf(src)
+        src.close()
+    master_doc.save(str(master_pdf), deflate=True)
+    master_pages = master_doc.page_count
+    master_doc.close()
+    logger.info("Saved %s (%d pages)", master_pdf, master_pages)
+
+    # 4. Merge cleaned image PDFs into one master visual PDF too
+    master_img_pdf = pdf_root / "ALL_PAPERS_IMAGES_JOINED.pdf"
+    master_img_doc = pymupdf.open()
+    for p in merged_img_pdfs:
+        src = pymupdf.open(str(p))
+        master_img_doc.insert_pdf(src)
+        src.close()
+    master_img_doc.save(str(master_img_pdf), deflate=True)
+    master_img_pages = master_img_doc.page_count
+    master_img_doc.close()
+    logger.info("Saved %s (%d pages)", master_img_pdf, master_img_pages)
+
+
+if __name__ == "__main__":
+    main()

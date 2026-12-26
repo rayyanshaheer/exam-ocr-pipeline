@@ -1,0 +1,30 @@
+course_code: CS2009
+course_title: Design and Analysis of Algorithms
+campus: Peshawar
+priority_folders:
+  - Finals
+  - Sessional_1
+  - Sessional_2
+legacy_folders:
+  - Unknowns_Legacy
+topics:
+  - name: Loop & Pseudocode Complexity
+    pattern: '\b(for\s*\(|while\s*\(|program segment|nested loop|pseudo\s*code)\b'
+  - name: Asymptotic Analysis (Big-O / Omega / Theta)
+    pattern: '\b(big[\s-]*o|big[\s-]*omega|big[\s-]*theta|asymptotic|tight bound|growth rate)\b'
+  - name: Recurrences & Master Theorem
+    pattern: '\b(recurrence|master theorem|substitution method|recursion tree)\b'
+  - name: Sorting & Order Statistics
+    pattern: '\b(quick\s*sort|merge\s*sort|heap\s*sort|insertion\s*sort|counting\s*sort|bubble\s*sort|selection\s*sort)\b'
+  - name: Red-Black Trees & BSTs
+    pattern: '\b(red[\s-]*black|black[\s-]*height|binary search tree|\bbst\b)\b'
+  - name: Greedy Algorithms & Huffman Coding
+    pattern: '\b(greedy|huffman|job scheduling|task schedule|deadline|profit)\b'
+  - name: Dynamic Programming & MCM / Coin Change
+    pattern: '\b(dynamic programming|\bdp\b|matrix chain|coin change|optimal substructure)\b'
+  - name: Graphs, MST & Cycle Detection
+    pattern: '\b(minimum spanning tree|\bmst\b|kruskal|prim|topological|cycle|adjacency)\b'
+  - name: Heaps & Priority Queues
+    pattern: '\b(min[\s-]*heap|max[\s-]*heap|heapify|priority queue)\b'
+  - name: NP-Completeness & Decision Problems
+    pattern: '\b(np[\s-]*complete|np[\s-]*hard|optimization|decision problem)\b'
