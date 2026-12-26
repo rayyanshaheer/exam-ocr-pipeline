@@ -25,6 +25,8 @@ def test_write_vlm_markdowns_heading_and_no_trailing_hr(tmp_path):
     write_vlm_markdowns(target_root)
     md = (target_root / "OCR_Output" / "vlm" / "by_paper" / "root.md").read_text(encoding="utf-8")
     assert md.startswith("# legacy-quiz-old\n")
+    assert "page_01.jpg" not in md
+    assert "Transcribed by" not in md
     assert not md.rstrip().endswith("---")
 
 
@@ -40,7 +42,7 @@ def test_write_vlm_markdowns_separator_between_pages(tmp_path):
                     "source_relpath": f"Finals/page_0{idx}.jpg",
                     "model": "qwen2.5vl:3b",
                     "elapsed_sec": 1.0,
-                    "text": f"Page {idx}",
+                    "text": f"Question {idx}: Hello",
                 }
             ),
             encoding="utf-8",
@@ -49,5 +51,7 @@ def test_write_vlm_markdowns_separator_between_pages(tmp_path):
     write_vlm_markdowns(target_root)
     md = (target_root / "OCR_Output" / "vlm" / "by_paper" / "Finals.md").read_text(encoding="utf-8")
     assert md.startswith("# Finals\n")
-    assert md.count("\n---\n") == 1
+    assert "<!-- page 2 -->" in md
+    assert "page_01.jpg" not in md
+    assert "Transcribed by" not in md
     assert not md.rstrip().endswith("---")

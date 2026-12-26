@@ -189,6 +189,10 @@ def _process_one_item(
     }
     if pdf_path.exists():
         archive_files[f"{base}/paper.pdf"] = pdf_path.read_bytes()
+    assets_dir = run_dir / "assets"
+    if assets_dir.exists():
+        for asset in sorted(assets_dir.glob("*.png")):
+            archive_files[f"{base}/assets/{asset.name}"] = asset.read_bytes()
 
     return {
         "item": item.to_dict(),

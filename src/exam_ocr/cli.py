@@ -258,6 +258,10 @@ def cmd_worker(args: argparse.Namespace) -> int:
         }
         if not args.skip_pdf and pdf_path.exists():
             archive_files[f"{base}/paper.pdf"] = pdf_path.read_bytes()
+        assets_dir = run_dir / "assets"
+        if assets_dir.exists():
+            for asset in sorted(assets_dir.glob("*.png")):
+                archive_files[f"{base}/assets/{asset.name}"] = asset.read_bytes()
         return canon_slug, transcribed_by, archive_files, run_dir, raw_url
 
     if args.batch_pr:

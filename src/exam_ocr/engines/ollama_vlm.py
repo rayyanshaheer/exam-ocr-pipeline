@@ -24,17 +24,29 @@ from PIL import Image
 
 PRIORITY_PREFIXES = ("Finals/", "Sessional_1/", "Sessional_2/")
 
-PROMPT = """Transcribe this printed university exam paper image verbatim into clean, structured Markdown.
+def build_prompt(img_w: Optional[int] = None, img_h: Optional[int] = None) -> str:
+    size_hint = (
+        f"of this {img_w}x{img_h} image"
+        if img_w and img_h
+        else "of this image"
+    )
+    return f"""Transcribe this printed university exam paper image verbatim into clean, structured Markdown.
 
 Strict rules:
-1. Ignore ALL handwritten ink: pen ticks, checkmarks, underlines, doodles, margin scribbles, redaction boxes, handwritten student names/roll numbers/sections/grades, and handwritten solutions.
-2. Preserve exact printed header metadata cleanly — put each field on its own line (`**Label:** Value`) or in a clean Markdown header table, separated from the exam body by a blank line. Include course name, code, date, instructor(s), time, total marks, total questions, CLO headings, exact printed question labels (`**Q1:**`, do NOT renumber Q1..Q6 or turn CLO lines into questions), and marks (`**[10 marks]**`).
-3. Write ALL math expressions, recurrences, asymptotic symbols (O, \\Omega, \\Theta), fractions, square roots, superscripts, and subscripts in clean LaTeX using $...$ for inline and $$...$$ for display equations.
-4. Format all tabular data (grids, matrices, schedules, comparison tables) as standard GitHub-Flavored Markdown tables.
-5. Format ALL pseudocode, source code, and **Input / Output / Sample Input / Sample Output / Console trace boxes** inside fenced code blocks (```text ... ``` or ```cpp ... ```), preserving indentation and preceded by a standalone `**Input:**` or `**Output:**` label with blank lines separating paragraphs, questions, notes (`*Note: ...*`), and boxes.
-6. Do NOT solve the questions. Do NOT add commentary or extra notes.
-7. If a word or symbol is genuinely smudged or unreadable, write [UNCLEAR] instead of guessing.
-8. Output ONLY the transcribed Markdown."""
+1. Ignore ALL handwritten ink AND ALL student PII fields (Student Name, Roll No, Reg No, Section, Student Signature), even if printed inside a header table. Also ignore grades, redaction boxes, and handwritten solutions.
+2. Preserve exact printed header metadata ONLY if actually printed on this page (one `**Label:** Value` line or a clean Markdown table separated from the body by a blank line). On continuation pages (Page 2, Page 3, ...) that do not have an exam header block, start directly with the first printed question or text — NEVER invent or output `[UNCLEAR]` metadata lines like `Date: [UNCLEAR]` or `CLO Headings: [UNCLEAR]`.
+3. Write ALL math expressions, Greek letters (\\eta, \\Delta, \\sigma, \\Omega, \\Theta), subscripts (x_0, W_i), superscripts (x_0^2), fractions, square roots, and recurrences in clean LaTeX using $...$ for inline and $$...$$ for display equations.
+4. Format ALL tabular data (grids, matrices, schedules, comparison tables) as valid GitHub-Flavored Markdown tables (`| Col 1 | Col 2 |` followed by `| --- | --- |`) with a blank line BEFORE and AFTER every table.
+5. Format ALL pseudocode, source code, and **Input / Output / Sample Input / Sample Output / Console trace boxes** inside fenced code blocks (```text ... ``` or ```cpp ... ```), preserving indentation and preceded by a standalone `**Input:**` or `**Output:**` label.
+6. Visual Diagrams / Figures: If the page contains ANY non-text visual diagram, graph, tree, state machine, perceptron, circuit, chessboard/grid graphic, or plot, do NOT draw ASCII art and do NOT fake it as an empty table. Instead emit a standalone placeholder line at its exact place in the question:
+   [[FIGURE: x1,y1,x2,y2 | concise description]]
+   using integer pixel coordinates (x1, y1) top-left to (x2, y2) bottom-right {size_hint}, with generous padding around all labels.
+7. Do NOT solve the questions, add commentary, or repeat page footers like `Page 2 of 3`.
+8. If a genuinely printed word or symbol is smudged or unreadable, write [UNCLEAR] instead of guessing.
+9. Output ONLY the transcribed Markdown."""
+
+
+PROMPT = build_prompt()
 
 logging.basicConfig(
     level=logging.INFO,
@@ -107,17 +119,27 @@ def ensure_model_pulled(
                 progress_callback(f"Pulling {model}: {evt['status']}")
 
 
-def encode_image_b64(img_path: Path, max_dim: int = 1280) -> str:
-    """Load image, cap longest edge to max_dim for efficient VLM tokenization, return JPEG base64."""
+def encode_image_b64_with_size(img_path: Path, max_dim: int = 1280) -> Tuple[str, int, int]:
+    """Load image, cap longest edge to max_dim for efficient VLM tokenization.
+
+    Returns (jpeg_base64, sent_width, sent_height).
+    """
     with Image.open(img_path) as im:
         im = im.convert("RGB")
         w, h = im.size
         if max(w, h) > max_dim:
             scale = max_dim / float(max(w, h))
-            im = im.resize((int(round(w * scale)), int(round(h * scale))), Image.Resampling.LANCZOS)
+            w, h = int(round(w * scale)), int(round(h * scale))
+            im = im.resize((w, h), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=88, optimize=True)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+    return base64.b64encode(buf.getvalue()).decode("ascii"), w, h
+
+
+def encode_image_b64(img_path: Path, max_dim: int = 1280) -> str:
+    """Load image, cap longest edge to max_dim for efficient VLM tokenization, return JPEG base64."""
+    b64, _w, _h = encode_image_b64_with_size(img_path, max_dim=max_dim)
+    return b64
 
 
 def call_ollama_vision(
@@ -128,8 +150,10 @@ def call_ollama_vision(
     num_ctx: int = 4096,
     num_thread: int = 6,
     num_gpu: int = -1,
+    img_size: Optional[Tuple[int, int]] = None,
 ) -> Dict:
     url = f"{host.rstrip('/')}/api/chat"
+    prompt_text = build_prompt(img_size[0], img_size[1]) if img_size else PROMPT
     options: Dict = {
         "temperature": 0.0,
         "num_ctx": num_ctx,
@@ -146,7 +170,7 @@ def call_ollama_vision(
         "messages": [
             {
                 "role": "user",
-                "content": PROMPT,
+                "content": prompt_text,
                 "images": [image_b64],
             }
         ],
@@ -242,6 +266,19 @@ _PII_LINE_RE = re.compile(
     r"^\s*(?:#{1,6}\s*|[-*•]\s*)?(?:\*\*)?(?:student\s+name|student\s+information|roll\s*no\.?|reg\.?\s*no\.?|student\s+signature|signature|section)(?:\*\*)?\s*[:.]",
     re.I,
 )
+_PII_TABLE_ROW_RE = re.compile(
+    r"^\s*\|\s*(?:\*\*)?(?:student\s+name|student\s+information|roll\s*no\.?|reg\.?\s*no\.?|student\s+signature|signature|section)(?:\*\*)?\s*[:.]?\s*\|",
+    re.I,
+)
+_FAKE_META_UNCLEAR_RE = re.compile(
+    r"^\s*(?:[-*•]\s*)?(?:\*\*)?(?:course|date|instructor(?:\(s\)|s)?|course\s+instructor(?:\(s\)|s)?|time|time\s+allowed|total\s+time(?:\s*\([^)]*\))?|total\s+marks|total\s+questions|clo(?:\s+headings?)?|semester|exam(?:ination)?|program|weightage)(?:\*\*)?\s*:?\s*(?:\*\*)?\s*\[UNCLEAR\]\s*$",
+    re.I,
+)
+_PAGE_FOOTER_RE = re.compile(r"^\s*(?:\*\*)?Page\s+\d+\s+of\s+\d+(?:\*\*)?\s*$", re.I)
+_SEP_ROW_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$")
+_FIGURE_TAG_RE = re.compile(
+    r"\[\[FIGURE:\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*\|\s*([^\]]+)\]\]"
+)
 _SOLUTION_HEAD_RE = re.compile(
     r"^\s*(?:#{1,6}\s*|\*\*\s*)(?:solution|answer|sol\.?)\s*[:.]?\s*(?:\*\*)?\s*[:.]?\s*$",
     re.I,
@@ -293,14 +330,96 @@ def scrub_vlm_markdown(text: str) -> Tuple[str, int]:
         if _INLINE_SOL_RE.match(line):
             redactions += 1
             continue
+        if _PII_TABLE_ROW_RE.match(line) or _FAKE_META_UNCLEAR_RE.match(line) or _PAGE_FOOTER_RE.match(line):
+            redactions += 1
+            continue
         if _PII_LINE_RE.match(line):
             redactions += 1
             continue
         out_lines.append(line)
 
+    # Repair orphan Markdown table separator rows left when a header PII row was stripped
+    repaired: List[str] = []
+    i = 0
+    while i < len(out_lines):
+        cur = out_lines[i]
+        prev_is_table = bool(repaired and repaired[-1].strip().startswith("|") and repaired[-1].strip().endswith("|"))
+        if _SEP_ROW_RE.match(cur) and not prev_is_table:
+            if i + 1 < len(out_lines) and out_lines[i + 1].strip().startswith("|") and out_lines[i + 1].strip().endswith("|"):
+                repaired.append(out_lines[i + 1])
+                repaired.append(cur)
+                i += 2
+                continue
+            i += 1
+            continue
+        repaired.append(cur)
+        i += 1
+    out_lines = repaired
+
     while out_lines and out_lines[-1].strip() in ("---", "***", "___", ""):
         out_lines.pop()
     return "\n".join(out_lines).strip(), redactions
+
+
+def materialize_figures(
+    md_text: str,
+    source_image_path: Optional[Path],
+    assets_dir: Path,
+    page_num: int,
+    sent_size: Optional[Tuple[int, int]] = None,
+) -> Tuple[str, List[Path]]:
+    """Replace `[[FIGURE: x1,y1,x2,y2 | desc]]` placeholders with cropped, cleaned PNGs."""
+    created: List[Path] = []
+    fig_idx = 0
+
+    def _replace(m: re.Match) -> str:
+        nonlocal fig_idx
+        x1, y1, x2, y2 = (float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4)))
+        desc = m.group(5).strip()
+        if not source_image_path or not source_image_path.exists():
+            return f"*[Figure: {desc}]*"
+
+        max_v = max(x1, y1, x2, y2)
+        if max_v <= 1.05:
+            nx1, ny1, nx2, ny2 = x1, y1, x2, y2
+        elif sent_size and max(x2, y2) <= max(sent_size) + 20:
+            sw, sh = float(sent_size[0]), float(sent_size[1])
+            nx1, ny1, nx2, ny2 = x1 / sw, y1 / sh, x2 / sw, y2 / sh
+        elif max(x2, y2) <= 1005:
+            nx1, ny1, nx2, ny2 = x1 / 1000.0, y1 / 1000.0, x2 / 1000.0, y2 / 1000.0
+        else:
+            try:
+                with Image.open(source_image_path) as im:
+                    iw, ih = im.size
+                nx1, ny1, nx2, ny2 = x1 / float(iw), y1 / float(ih), x2 / float(iw), y2 / float(ih)
+            except Exception:
+                return f"*[Figure: {desc}]*"
+
+        pad = 0.02
+        nx1 = max(0.0, min(1.0, nx1 - pad))
+        ny1 = max(0.0, min(1.0, ny1 - pad))
+        nx2 = max(0.0, min(1.0, nx2 + pad))
+        ny2 = max(0.0, min(1.0, ny2 + pad))
+
+        area = (nx2 - nx1) * (ny2 - ny1)
+        if nx2 <= nx1 or ny2 <= ny1 or area < 0.008 or area > 0.85:
+            return f"*[Figure: {desc}]*"
+
+        fig_idx += 1
+        out_name = f"fig_p{page_num:02d}_{fig_idx:02d}.png"
+        out_path = assets_dir / out_name
+        try:
+            from exam_ocr.reconstruct.figures import crop_and_clean_figure
+
+            crop_and_clean_figure(source_image_path, out_path, (nx1, ny1, nx2, ny2))
+            created.append(out_path)
+            return f"\n![{desc}](assets/{out_name})\n"
+        except Exception as exc:
+            logger.warning("Failed to crop figure %s from %s: %s", out_name, source_image_path.name, exc)
+            return f"*[Figure: {desc}]*"
+
+    updated = _FIGURE_TAG_RE.sub(_replace, md_text)
+    return updated, created
 
 
 def _clean_instructor_slug(name: str) -> str:
@@ -321,8 +440,8 @@ def extract_header_metadata_from_md(
     Includes a mixed-folder safety guard: if 2+ pages report conflicting years
     or exam types, keeps `current_slug` unchanged (`is_mixed_bundle=True`).
     """
-    # Split by page sections (`## ...`)
-    chunks = re.split(r"(?m)^(?=##\s+\S)", md_text)
+    # Split by page sections (`<!-- page N -->` or legacy `## ...`)
+    chunks = re.split(r"(?m)^(?=(?:<!--\s*page\s+\d+\s*-->|##\s+\S))", md_text)
     header_cues = re.compile(r"\b(?:semester|examination|sessional|final\s+exam|mid\s+exam|instructor|total\s+marks|time\s+allowed|peshawar\s+campus)\b", re.I)
 
     years: List[int] = []
@@ -437,26 +556,42 @@ def write_vlm_markdowns(target_root: Path) -> None:
 
     from exam_ocr.export_pdf import structure_exam_markdown
 
+    assets_dir = target_root / "assets"
+
     for slug, pages in sorted(grouped.items()):
         pages.sort(key=lambda x: x["source_relpath"])
         folder = Path(pages[0]["source_relpath"]).parent.as_posix()
         heading = target_root.name if folder in ("", ".") else folder
-        lines = [f"# {heading}", ""]
+        parts: List[str] = [f"# {heading}"]
         for idx, pg in enumerate(pages):
-            name = Path(pg["source_relpath"]).name
+            if idx > 0:
+                parts.append(f"\n<!-- page {idx + 1} -->\n")
+            else:
+                parts.append("")
             cleaned, _ = scrub_vlm_markdown(pg["text"].strip())
-            cleaned = structure_exam_markdown(cleaned)
-            lines.append(f"## {name} (`{pg['source_relpath']}`)")
-            lines.append(
-                f"_Transcribed by `{pg.get('model','qwen2.5vl:3b')}` in {pg.get('elapsed_sec', 0):.1f}s_"
+            stem = Path(pg["source_relpath"]).with_suffix("").as_posix()
+            src_img: Optional[Path] = None
+            if pg.get("source_image"):
+                cand = Path(pg["source_image"])
+                if cand.exists():
+                    src_img = cand
+            if src_img is None:
+                c1 = target_root / "OCR_Output" / "cleaned_images" / f"{stem}_color.jpg"
+                c2 = target_root / pg["source_relpath"]
+                src_img = c1 if c1.exists() else (c2 if c2.exists() else None)
+            sent_size: Optional[Tuple[int, int]] = None
+            if pg.get("sent_width") and pg.get("sent_height"):
+                sent_size = (int(pg["sent_width"]), int(pg["sent_height"]))
+            cleaned, _ = materialize_figures(
+                cleaned,
+                src_img,
+                assets_dir,
+                page_num=idx + 1,
+                sent_size=sent_size,
             )
-            lines.append("")
-            lines.append(cleaned)
-            if idx < len(pages) - 1:
-                lines.append("")
-                lines.append("---")
-            lines.append("")
-        (by_paper_dir / f"{slug}.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+            cleaned = structure_exam_markdown(cleaned)
+            parts.append(cleaned)
+        (by_paper_dir / f"{slug}.md").write_text("\n".join(parts).rstrip() + "\n", encoding="utf-8")
 
 
 def run_vlm_batch(
@@ -500,7 +635,7 @@ def run_vlm_batch(
             progress_callback(idx - 1, len(targets), f"[{idx}/{len(targets)}] {model} on {rel}...")
         logger.info("[%d/%d] Running %s on %s ...", idx, len(targets), model, rel)
         try:
-            img_b64 = encode_image_b64(color_path, max_dim=max_dim)
+            img_b64, sent_w, sent_h = encode_image_b64_with_size(color_path, max_dim=max_dim)
             res = call_ollama_vision(
                 host=base_host,
                 model=model,
@@ -509,8 +644,12 @@ def run_vlm_batch(
                 num_ctx=num_ctx,
                 num_thread=threads,
                 num_gpu=num_gpu,
+                img_size=(sent_w, sent_h),
             )
             res["source_relpath"] = rel
+            res["sent_width"] = sent_w
+            res["sent_height"] = sent_h
+            res["source_image"] = str(color_path)
             out_json.parent.mkdir(parents=True, exist_ok=True)
             out_json.write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
             done_new += 1

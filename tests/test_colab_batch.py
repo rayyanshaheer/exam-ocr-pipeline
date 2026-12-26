@@ -8,9 +8,14 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from exam_ocr.engines.ollama_vlm import extract_header_metadata_from_md, scrub_vlm_markdown
+from exam_ocr.engines.ollama_vlm import (
+    extract_header_metadata_from_md,
+    materialize_figures,
+    scrub_vlm_markdown,
+)
 from exam_ocr.export_pdf import (
     _pair_io_boxes_for_latex,
+    clean_md_for_pandoc,
     normalize_latex_math,
     render_md_to_pdf,
     structure_exam_markdown,
@@ -337,3 +342,64 @@ Q2: Next question.
         + "\n```\n\n**Output:**\n\n```text\nShort output\n```"
     )
     assert _pair_io_boxes_for_latex(wide) == wide
+
+
+def test_scrub_table_pii_and_fake_unclear_headers_and_footers():
+    raw = """| Student Name: | **_________________________** |
+| Roll No: | **120-613** |
+| Program: | BS (CS-18) |
+| Semester: | SPRING - 2021 |
+
+**Date:** [UNCLEAR]
+**Instructor(s):** [UNCLEAR]
+**Time:** [UNCLEAR]
+**Total Marks:** [UNCLEAR]
+**Total Questions:** [UNCLEAR]
+**CLO Headings:** [UNCLEAR]
+
+**Question #05:**
+Consider the data.
+Page 3 of 3
+"""
+    cleaned, count = scrub_vlm_markdown(raw)
+    assert count >= 8
+    assert "Student Name" not in cleaned
+    assert "120-613" not in cleaned
+    assert "Date:" not in cleaned
+    assert "CLO Headings" not in cleaned
+    assert "Page 3 of 3" not in cleaned
+    assert "BS (CS-18)" in cleaned
+    assert "Question #05" in cleaned
+
+
+def test_table_blank_lines_separator_repair_and_greek_math():
+    raw = """Consider the following training data:
+| Example | A1 | y (label) |
+| X1 | 0 | 1 |
+| X2 | 0 | 1 |
+In the context of the above:
+Assume learning rate η=0.1 and ΔW_i with σ(x) and $O(n)$."""
+    structured = structure_exam_markdown(clean_md_for_pandoc(raw))
+    assert "data:\n\n| Example | A1 | y (label) |\n| --- | --- | --- |\n| X1 | 0 | 1 |" in structured
+    assert "| X2 | 0 | 1 |\n\nIn the context" in structured
+    assert r"$\eta$=0.1" in structured
+    assert r"$\Delta$W_i" in structured
+    assert r"$\sigma$(x)" in structured
+    assert "$O(n)$" in structured
+
+
+def test_materialize_figures_crops_real_scan(tmp_path: Path):
+    src = Path(
+        "/home/rayyanshaheer/Desktop/hobby work/fast-nuces-peshawar-papers-workspace/"
+        "fast-nuces-peshawar-past-papers-scans/courses/AI2002-artificial-intelligence/2021-final/page_03.jpg"
+    )
+    if not src.exists():
+        return
+    assets_dir = tmp_path / "assets"
+    md = "Before\n[[FIGURE: 340,625,700,725 | Perceptron diagram]]\nAfter"
+    out_md, created = materialize_figures(md, src, assets_dir, page_num=3, sent_size=(1000, 1000))
+    assert len(created) == 1
+    assert created[0].name == "fig_p03_01.png"
+    assert created[0].exists() and created[0].stat().st_size > 1000
+    assert "![Perceptron diagram](assets/fig_p03_01.png)" in out_md
+    assert "[[FIGURE:" not in out_md

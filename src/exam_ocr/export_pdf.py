@@ -53,10 +53,31 @@ def clean_md_for_pandoc(md: str) -> str:
     md = _CTRL_RE.sub("", md)
     # Strip HTML review comments so PDF stays clean for reading/studying.
     md = re.sub(r"<!--\s*REVIEW:.*?-->", "", md)
-    # Normalize weird Unicode math symbols XeLaTeX handles poorly in default font.
     replacements = {
         "Ω": r"$\Omega$",
         "Θ": r"$\Theta$",
+        "Δ": r"$\Delta$",
+        "Σ": r"$\Sigma$",
+        "η": r"$\eta$",
+        "σ": r"$\sigma$",
+        "α": r"$\alpha$",
+        "β": r"$\beta$",
+        "γ": r"$\gamma$",
+        "λ": r"$\lambda$",
+        "μ": r"$\mu$",
+        "π": r"$\pi$",
+        "θ": r"$\theta$",
+        "φ": r"$\phi$",
+        "∞": r"$\infty$",
+        "±": r"$\pm$",
+        "≈": r"$\approx$",
+        "∑": r"$\sum$",
+        "∏": r"$\prod$",
+        "∫": r"$\int$",
+        "²": r"$^2$",
+        "³": r"$^3$",
+        "₁": r"$_1$",
+        "₂": r"$_2$",
         "√": r"$\sqrt{}$",
         "≤": r"$\le$",
         "≥": r"$\ge$",
@@ -68,7 +89,7 @@ def clean_md_for_pandoc(md: str) -> str:
         "∀": r"$\forall$",
         "∃": r"$\exists$",
     }
-    # Only replace outside already-math or code? Keep safe simple replacements for non-dollar lines.
+    math_split_re = re.compile(r"(\$\$[^$]+\$\$|\$[^$\n]+\$)")
     out_lines = []
     in_code = False
     for line in md.splitlines():
@@ -76,12 +97,16 @@ def clean_md_for_pandoc(md: str) -> str:
             in_code = not in_code
             out_lines.append(line)
             continue
-        if in_code or "$" in line:
+        if in_code:
             out_lines.append(line)
             continue
-        for k, v in replacements.items():
-            line = line.replace(k, v)
-        out_lines.append(line)
+        parts = math_split_re.split(line)
+        for p_idx in range(0, len(parts), 2):
+            seg = parts[p_idx]
+            for k, v in replacements.items():
+                seg = seg.replace(k, v)
+            parts[p_idx] = seg
+        out_lines.append("".join(parts))
     return "\n".join(out_lines)
 
 
@@ -180,6 +205,9 @@ _EXAM_LATEX_HEADER = r"""\usepackage{xcolor}
 \usepackage{lastpage}
 \usepackage{booktabs}
 \usepackage{array}
+\usepackage[export]{adjustbox}
+\setkeys{Gin}{max width=0.82\linewidth, max height=0.38\textheight, keepaspectratio}
+\setlength{\tabcolsep}{5pt}
 
 \tcbset{
   exambox/.style={
@@ -249,10 +277,14 @@ def _escape_tex_title(text: str) -> str:
     return "".join(repls.get(ch, ch) for ch in text)
 
 
-def structure_exam_markdown(md_text: str) -> str:
-    """Preserve exam header line breaks and auto-fence unfenced Input/Output blocks.
+_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$")
 
-    Never alters content inside existing fenced code blocks or Markdown tables.
+
+def structure_exam_markdown(md_text: str) -> str:
+    """Preserve exam header line breaks, ensure blank lines & separators around
+    Markdown tables, and auto-fence unfenced Input/Output blocks.
+
+    Never alters content inside existing fenced code blocks.
     """
     lines = md_text.splitlines()
     out: List[str] = []
@@ -277,7 +309,13 @@ def structure_exam_markdown(md_text: str) -> str:
             i += 1
             continue
 
-        # Reset header tracking at page boundaries
+        if stripped.startswith("<!-- page "):
+            in_header = False
+            out.append(line)
+            i += 1
+            continue
+
+        # Reset header tracking at legacy page boundaries
         if stripped.startswith("## ") and (".jpg" in stripped or ".png" in stripped or "Page " in stripped):
             in_header = True
             header_seen = 0
@@ -320,11 +358,22 @@ def structure_exam_markdown(md_text: str) -> str:
                 i = k
                 continue
 
-        # Skip altering Markdown tables
+        # Ensure blank lines around Markdown pipe tables & repair missing separator row
         if stripped.startswith("|") and stripped.endswith("|"):
             in_header = False
-            out.append(line)
-            i += 1
+            tbl_lines: List[str] = []
+            while i < len(lines) and lines[i].strip().startswith("|") and lines[i].strip().endswith("|"):
+                tbl_lines.append(lines[i])
+                i += 1
+            if len(tbl_lines) >= 2 and not _TABLE_SEP_RE.match(tbl_lines[1]):
+                ncols = max(1, tbl_lines[0].strip().strip("|").count("|") + 1)
+                sep = "| " + " | ".join(["---"] * ncols) + " |"
+                tbl_lines.insert(1, sep)
+            if out and out[-1].strip():
+                out.append("")
+            out.extend(tbl_lines)
+            if i < len(lines) and lines[i].strip():
+                out.append("")
             continue
 
         # Preserve line breaks in top exam header block
@@ -410,7 +459,7 @@ def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str 
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     tmp_md = out_pdf.with_suffix(".tmp.md")
     tmp_header = out_pdf.with_suffix(".tmp.header.tex")
-    structured = structure_exam_markdown(normalize_latex_math(md_text))
+    structured = structure_exam_markdown(clean_md_for_pandoc(normalize_latex_math(md_text)))
     paired_md = _pair_io_boxes_for_latex(structured)
     tmp_md.write_text(paired_md, encoding="utf-8")
     tmp_header.write_text(_EXAM_LATEX_HEADER, encoding="utf-8")
@@ -421,6 +470,7 @@ def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str 
         str(tmp_md),
         "-f", "markdown-implicit_figures",
         "--pdf-engine=xelatex",
+        f"--resource-path={out_pdf.parent}",
         "-H", str(tmp_header),
         "-V", "geometry:margin=0.65in",
         "-V", "fontsize=10pt",
@@ -443,6 +493,7 @@ def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str 
         str(tmp_md),
         "-f", "markdown-implicit_figures-tex_math_dollars-raw_tex",
         "--pdf-engine=xelatex",
+        f"--resource-path={out_pdf.parent}",
         "-V", "geometry:margin=0.65in",
         "-V", "fontsize=10pt",
         "-V", "colorlinks=true",
