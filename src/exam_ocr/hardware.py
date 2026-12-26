@@ -191,7 +191,9 @@ def plan_resources(
         vlm_model = "qwen2.5vl:7b"
         vlm_max_dim = 1536
         vlm_num_gpu = -1
-    elif use_gpu and usable_vram_gb >= 6.0:
+    # Allow 5.25+ GB usable VRAM so 8 GB Windows 11 laptop GPUs (with ~1–1.4 GB DWM
+    # overhead) still select qwen2.5vl:7b on the Balanced (80%) preset.
+    elif use_gpu and usable_vram_gb >= 5.25:
         vlm_model = "qwen2.5vl:7b"
         vlm_max_dim = 1280
         vlm_num_gpu = -1

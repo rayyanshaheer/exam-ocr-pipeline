@@ -32,6 +32,16 @@ Open `http://localhost:7860`, click **Refresh Queue**, then **Process Next Paper
 
 > **Windows WSL2 Tip:** Named Docker volumes (`models_cache`, `ollama_data`) stay inside WSL2's fast Linux filesystem automatically. If your PC has 32 GB RAM and WSL2 caps at 16 GB, set `memory=24GB` in `%UserProfile%\.wslconfig`.
 
+### Windows 11 + NVIDIA GPU (RTX 30 / 40 / 50 Series)
+1. Install **Docker Desktop** (WSL2 backend) and the latest **NVIDIA Game Ready / Studio driver** (recommended especially for RTX 50-series Blackwell GPUs).
+2. Plug in your laptop and switch to **Performance** thermal mode (saves hours vs. Quiet/battery 35 W caps).
+3. Double-click **`start.bat`** — it auto-detects `nvidia-smi` and launches `compose.gpu.yaml` (GPU is passed to both `ollama` and `exam-ocr`).
+4. Open `http://localhost:7860`, keep **`Full VLM`** mode selected (lightest on 16 GB RAM), click **Refresh Queue**, pick **Balanced** or **Full Power** (`qwen2.5vl:7b` auto-selects on 8 GB VRAM), then click **Process Next Paper** or **Process All Pending**.
+5. **Optional (use native Ollama for Windows instead of the bundled 3.5 GB Docker image):** install Ollama for Windows, enable network exposure (or set `OLLAMA_HOST=0.0.0.0:11434`), then run:
+   ```powershell
+   docker compose -f compose.yaml -f compose.win-ollama.yaml up --build
+   ```
+
 ## Local Python CLI (Optional)
 ```bash
 uv venv .venv --python 3.11

@@ -85,3 +85,20 @@ def test_detect_hardware_nvidia_fallback():
             info = detect_hardware()
             assert info.backend == "cpu"
             assert info.cpu_cores >= 1
+
+
+def test_rtx_5050_8gb_windows_balanced_selects_7b():
+    hw = HardwareInfo(
+        cpu_cores=16,
+        total_ram_gb=16.0,
+        available_ram_gb=10.0,
+        gpu_name="NVIDIA GeForce RTX 5050 Laptop GPU",
+        vram_total_mb=8151,
+        vram_free_mb=6900,
+        backend="cuda",
+    )
+    plan = plan_resources(hw, preset="balanced")
+    assert plan.use_gpu is True
+    assert plan.vlm_model == "qwen2.5vl:7b"
+    assert plan.vlm_max_dim == 1280
+    assert plan.vlm_num_gpu == -1
