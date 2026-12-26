@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -233,6 +234,182 @@ def paper_slug_for(rel: str) -> str:
     return "root" if parent in ("", ".") else parent.replace("/", "__")
 
 
+_ROLL_PATTERNS = [
+    re.compile(r"\b\d{2}\s*[PFKIL]\s*[-–]\s*\d{4}\b", re.I),
+    re.compile(r"\b[A-Z]{1,2}\d{0,2}\s*[-–]\s*\d{4}\b"),
+]
+_PII_LINE_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*|[-*•]\s*)?(?:\*\*)?(?:student\s+name|student\s+information|roll\s*no\.?|reg\.?\s*no\.?|student\s+signature|signature|section)(?:\*\*)?\s*[:.]",
+    re.I,
+)
+_SOLUTION_HEAD_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*|\*\*\s*)(?:solution|answer|sol\.?)\s*[:.]?\s*(?:\*\*)?\s*[:.]?\s*$",
+    re.I,
+)
+_INLINE_SOL_RE = re.compile(
+    r"^\s*(?:[-*]\s*|\d+[.)]\s*)?\*\*(?:solution|answer|sol\.?):?\*\*",
+    re.I,
+)
+_RESUME_Q_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*)?(?:q\.?\s*\d|question\s+\d|\*\*q\.?\s*\d|best\s+of\s+luck|page\s+\d+\s+of\s+\d+|---)",
+    re.I,
+)
+_BAD_INST_WORDS = {
+    "unknown", "student", "name", "roll", "section", "total", "marks", "hours",
+    "hour", "time", "date", "semester", "exam", "examination", "course", "program",
+    "signature", "weightage", "page", "questions", "department", "peshawar", "campus",
+}
+_WEAK_SLUG_RE = re.compile(
+    r"^(?:legacy-unsorted|rescued-fb|final|sessional-[12]|mid-[12]|quiz|\d{4}|\d{4}-(?:spring|fall|summer)|(?:spring|fall|summer)(?:-(?:final|sessional-[12]|quiz))?)$"
+    r"|-(?:hours|total|taal-marke|tata-ike|que-stioms|marks)$",
+    re.I,
+)
+
+
+def scrub_vlm_markdown(text: str) -> Tuple[str, int]:
+    """Strip handwritten student PII (names, roll numbers, sections, signatures)
+    and handwritten Solution/Answer blocks from VLM-transcribed exam Markdown.
+    """
+    redactions = 0
+    for pat in _ROLL_PATTERNS:
+        redactions += len(pat.findall(text))
+        text = pat.sub("[REDACTED]", text)
+
+    out_lines: List[str] = []
+    skip_solution = False
+    for line in text.splitlines():
+        if _SOLUTION_HEAD_RE.match(line):
+            skip_solution = True
+            redactions += 1
+            continue
+        if skip_solution:
+            if _RESUME_Q_RE.match(line):
+                skip_solution = False
+            else:
+                redactions += 1
+                continue
+        if _INLINE_SOL_RE.match(line):
+            redactions += 1
+            continue
+        if _PII_LINE_RE.match(line):
+            redactions += 1
+            continue
+        out_lines.append(line)
+
+    while out_lines and out_lines[-1].strip() in ("---", "***", "___", ""):
+        out_lines.pop()
+    return "\n".join(out_lines).strip(), redactions
+
+
+def _clean_instructor_slug(name: str) -> str:
+    s = re.sub(r"\b(?:dr|mr|ms|mrs|prof|engr|sir|miss)\.?\s+", "", name.strip(), flags=re.I)
+    tokens = [t for t in re.findall(r"[a-zA-Z]+", s.lower()) if t not in _BAD_INST_WORDS and len(t) >= 2]
+    if not tokens or len(tokens) > 4:
+        return ""
+    return "-".join(tokens)
+
+
+def extract_header_metadata_from_md(
+    md_text: str,
+    current_slug: str,
+    base_meta: Dict,
+) -> Dict:
+    """Parse printed header fields from VLM Markdown to propose a canonical slug.
+
+    Includes a mixed-folder safety guard: if 2+ pages report conflicting years
+    or exam types, keeps `current_slug` unchanged (`is_mixed_bundle=True`).
+    """
+    # Split by page sections (`## ...`)
+    chunks = re.split(r"(?m)^(?=##\s+\S)", md_text)
+    header_cues = re.compile(r"\b(?:semester|examination|sessional|final\s+exam|mid\s+exam|instructor|total\s+marks|time\s+allowed|peshawar\s+campus)\b", re.I)
+
+    years: List[int] = []
+    semesters: List[str] = []
+    exams: List[str] = []
+    instructors: List[str] = []
+    marks_list: List[int] = []
+
+    for ch in chunks:
+        head = "\n".join(ch.splitlines()[:35])
+        if len(header_cues.findall(head)) < 2:
+            continue
+        ym = re.search(r"\b(201[4-9]|202[0-6])\b", head)
+        if ym:
+            years.append(int(ym.group(1)))
+
+        if re.search(r"\bspring\b|\bsp[\s\-]*20\d{2}\b", head, re.I):
+            semesters.append("Spring")
+        elif re.search(r"\bfall\b|\bfa[\s\-]*20\d{2}\b", head, re.I):
+            semesters.append("Fall")
+        elif re.search(r"\bsummer\b", head, re.I):
+            semesters.append("Summer")
+
+        if re.search(r"\bsessional\s*[-–]?\s*(?:ii|2)\b|\bmid\s*[-–]?\s*(?:ii|2)\b", head, re.I):
+            exams.append("Sessional_2")
+        elif re.search(r"\bsessional\s*[-–]?\s*(?:i|1)\b|\bmid\s*[-–]?\s*(?:i|1|exam|term)\b", head, re.I):
+            exams.append("Sessional_1")
+        elif re.search(r"\bfinal\b", head, re.I):
+            exams.append("Final")
+        elif re.search(r"\bquiz\b", head, re.I):
+            exams.append("Quiz")
+
+        im = re.search(r"(?:course\s+)?instructors?\s*[:.]?\s*([^\n|]{3,60})", head, re.I)
+        if im:
+            raw_inst = re.sub(r"[*_`]+", "", im.group(1)).strip(" :-.")
+            slug_inst = _clean_instructor_slug(raw_inst)
+            if slug_inst:
+                instructors.append(raw_inst)
+
+        mm = re.search(r"total\s+marks\s*[:.]?\s*\*?\*?(\d{1,3})\b", head, re.I)
+        if mm:
+            mv = int(mm.group(1))
+            if 5 <= mv <= 200:
+                marks_list.append(mv)
+
+    is_mixed = len(set(years)) > 1 or len(set(exams)) > 1
+    year = years[0] if (years and not is_mixed) else base_meta.get("year")
+    semester = semesters[0] if (semesters and len(set(semesters)) == 1) else base_meta.get("semester", "Unknown")
+    exam = exams[0] if (exams and not is_mixed) else base_meta.get("exam", "Unknown")
+    total_marks = marks_list[0] if (marks_list and len(set(marks_list)) == 1) else None
+
+    if instructors and not is_mixed:
+        final_inst = [instructors[0]]
+    else:
+        final_inst = list(base_meta.get("instructors") or ["Unknown"])
+
+    canonical_slug = current_slug
+    source_scan_slug: Optional[str] = None
+    notes = ""
+
+    if is_mixed:
+        notes = "Mixed multi-exam bundle detected; kept original scan folder slug."
+    elif _WEAK_SLUG_RE.search(current_slug) and year and semester != "Unknown" and exam != "Unknown":
+        parts = [str(year), semester.lower(), exam.lower().replace("_", "-")]
+        if final_inst and final_inst[0].lower() != "unknown":
+            i_slug = _clean_instructor_slug(final_inst[0])
+            if i_slug:
+                parts.append(i_slug)
+        candidate = "-".join(parts)[:64].strip("-")
+        if candidate and candidate != current_slug:
+            canonical_slug = candidate
+            source_scan_slug = current_slug
+
+    return {
+        "course_code": base_meta.get("course_code", ""),
+        "course_title": base_meta.get("course_title", ""),
+        "campus": base_meta.get("campus", "Peshawar"),
+        "year": year,
+        "semester": semester,
+        "exam": exam,
+        "instructors": final_inst,
+        "total_marks": total_marks,
+        "canonical_slug": canonical_slug,
+        "source_scan_slug": source_scan_slug,
+        "is_mixed_bundle": is_mixed,
+        "notes": notes,
+    }
+
+
 def write_vlm_markdowns(target_root: Path) -> None:
     vlm_root = target_root / "OCR_Output" / "vlm"
     vlm_json_root = vlm_root / "json"
@@ -254,12 +431,13 @@ def write_vlm_markdowns(target_root: Path) -> None:
         lines = [f"# {heading}", ""]
         for idx, pg in enumerate(pages):
             name = Path(pg["source_relpath"]).name
+            cleaned, _ = scrub_vlm_markdown(pg["text"].strip())
             lines.append(f"## {name} (`{pg['source_relpath']}`)")
             lines.append(
                 f"_Transcribed by `{pg.get('model','qwen2.5vl:3b')}` in {pg.get('elapsed_sec', 0):.1f}s_"
             )
             lines.append("")
-            lines.append(pg["text"].strip())
+            lines.append(cleaned)
             if idx < len(pages) - 1:
                 lines.append("")
                 lines.append("---")

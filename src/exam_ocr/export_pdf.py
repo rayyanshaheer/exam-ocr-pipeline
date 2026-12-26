@@ -18,6 +18,7 @@ import html
 import json
 import logging
 import re
+import shutil
 import subprocess
 from collections import defaultdict
 from pathlib import Path
@@ -151,11 +152,23 @@ def build_image_pdf(pages: List[Dict], out_pdf: Path) -> None:
     doc.close()
 
 
+def normalize_latex_math(md_text: str) -> str:
+    """Normalize \\[...\\] and \\(...\\) delimiters into Pandoc-friendly $$...$$ / $...$."""
+    txt = re.sub(r"\\\[\s*(.*?)\s*\\\]", lambda m: f"\n$${m.group(1).strip()}$$\n", md_text, flags=re.S)
+    txt = re.sub(r"\\\(\s*(.*?)\s*\\\)", lambda m: f"${m.group(1).strip()}$", txt, flags=re.S)
+    return txt
+
+
 def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str = "") -> bool:
-    """Render Markdown+LaTeX -> PDF via Pandoc+XeLaTeX; fallback to Chrome HTML if LaTeX fails."""
+    """Render Markdown+LaTeX -> PDF via Pandoc+XeLaTeX.
+
+    Falls back to safe headless XeLaTeX (works on Colab/Docker without Chrome),
+    then Chrome HTML->PDF only if `google-chrome` is installed.
+    """
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     tmp_md = out_pdf.with_suffix(".tmp.md")
-    tmp_md.write_text(md_text, encoding="utf-8")
+    normalized = normalize_latex_math(md_text)
+    tmp_md.write_text(normalized, encoding="utf-8")
 
     # Attempt 1: Pandoc + XeLaTeX (best math rendering)
     cmd = [
@@ -175,8 +188,32 @@ def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str 
         tmp_md.unlink(missing_ok=True)
         return True
 
-    # Attempt 2: Pandoc -> HTML (no TeX dependency errors) -> headless Chrome PDF
-    logger.warning("XeLaTeX failed on %s (%s); falling back to Chrome HTML->PDF", out_pdf.name, (proc.stderr or "")[:120].strip())
+    # Attempt 2: Headless safe XeLaTeX (disables inline math/raw TeX parsing so broken OCR never fails)
+    logger.warning("XeLaTeX failed on %s (%s); retrying safe headless XeLaTeX", out_pdf.name, (proc.stderr or "")[:120].strip())
+    safe_cmd = [
+        "pandoc",
+        str(tmp_md),
+        "-f", "markdown-implicit_figures-tex_math_dollars-raw_tex",
+        "--pdf-engine=xelatex",
+        "-V", "geometry:margin=0.7in",
+        "-V", "fontsize=10pt",
+        "-V", "colorlinks=true",
+        "-V", f"title={title}",
+        "--metadata", f"subtitle={header_extra}",
+        "-o", str(out_pdf),
+    ]
+    safe_proc = subprocess.run(safe_cmd, capture_output=True, text=True, timeout=90, check=False)
+    if safe_proc.returncode == 0 and out_pdf.exists() and out_pdf.stat().st_size > 1000:
+        tmp_md.unlink(missing_ok=True)
+        return True
+
+    # Attempt 3: Pandoc -> HTML -> headless Chrome PDF (only when Chrome is available)
+    chrome_bin = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+    if not chrome_bin:
+        logger.warning("Chrome not available; skipping HTML->PDF fallback for %s", out_pdf.name)
+        tmp_md.unlink(missing_ok=True)
+        return False
+
     html_file = out_pdf.with_suffix(".tmp.html")
     css = """
     body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 10.5pt; line-height: 1.45; margin: 0.6in; color: #1a1a1a; }
@@ -199,12 +236,12 @@ def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str 
     if html_proc.returncode == 0:
         body_html = html_proc.stdout.replace("</head>", f"<style>{css}</style></head>")
     else:
-        body_html = f"<html><head><style>{css}</style></head><body><h1>{html.escape(title)}</h1><pre>{html.escape(md_text)}</pre></body></html>"
+        body_html = f"<html><head><style>{css}</style></head><body><h1>{html.escape(title)}</h1><pre>{html.escape(normalized)}</pre></body></html>"
     html_file.write_text(body_html, encoding="utf-8")
 
     chrome_proc = subprocess.run(
         [
-            "google-chrome",
+            chrome_bin,
             "--headless=new",
             "--disable-gpu",
             "--no-sandbox",

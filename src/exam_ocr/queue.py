@@ -210,7 +210,35 @@ def fetch_archive_catalog(
             p_slug = str(paper.get("slug", ""))
             if c_slug and p_slug:
                 indexed[(c_slug, p_slug)] = paper
+                src_slug = str(paper.get("source_scan_slug") or "").strip()
+                if src_slug and src_slug != p_slug:
+                    indexed[(c_slug, src_slug)] = paper
     return indexed
+
+
+def fetch_branch_paper_slugs(
+    repo: str,
+    branch: str,
+    course_slug: str,
+    token: Optional[str] = None,
+    timeout: int = 30,
+) -> set[str]:
+    """Return paper directory slugs already committed under `courses/<course_slug>/papers/`
+    on `branch` (used so resumed `--batch-pr` runs skip already-pushed papers).
+    """
+    url = f"{GITHUB_API_BASE}/repos/{repo.strip('/')}/git/trees/{branch}?recursive=1"
+    resp = requests.get(url, headers=_headers(token), timeout=timeout)
+    if resp.status_code == 404 or resp.status_code >= 400:
+        return set()
+    prefix = f"courses/{course_slug.strip('/')}/papers/"
+    slugs: set[str] = set()
+    for node in resp.json().get("tree", []):
+        path = str(node.get("path", ""))
+        if path.startswith(prefix):
+            rest = path[len(prefix):]
+            if "/" in rest:
+                slugs.add(rest.split("/", 1)[0])
+    return slugs
 
 
 def fetch_open_prs(
@@ -228,10 +256,11 @@ def fetch_open_prs(
 
 def _match_open_pr(open_prs: List[Dict], course_slug: str, paper_slug: str) -> Optional[str]:
     expected_prefix = f"ocr/{course_slug}/{paper_slug}"
+    batch_branch = f"ocr/{course_slug}/batch"
     for pr in open_prs:
         head_ref = str(pr.get("head", {}).get("ref", ""))
         title = str(pr.get("title", ""))
-        if head_ref.startswith(expected_prefix) or paper_slug in title:
+        if head_ref == batch_branch or head_ref.startswith(expected_prefix) or paper_slug in title:
             return str(pr.get("html_url", "")) or None
     return None
 

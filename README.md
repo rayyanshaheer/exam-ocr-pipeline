@@ -1,5 +1,7 @@
 # exam-ocr-pipeline
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/rayyanshaheer/exam-ocr-pipeline/blob/main/notebooks/colab_worker.ipynb)
+
 100% offline, \$0 image-cleaning, multi-engine OCR, local **Ollama `qwen2.5vl`** transcription, and exact print-ready **LaTeX PDF** reconstruction pipeline for exam past papers.
 
 - **Zero-input GitHub Auto-Queue UI** (`http://localhost:7860`) — no `./input` folder or manual file picking; automatically fetches pending un-OCR'd papers from `fast-nuces-peshawar-past-papers-scans`, skips done & open-PR papers, runs locally, and opens a PR **only when processing finishes**.
@@ -56,6 +58,23 @@ exam-ocr worker --preset balanced --dry-run
 exam-ocr worker --preset balanced --max-papers 1
 exam-ocr ui
 ```
+
+## Google Colab / Kaggle (Zero-Setup Cloud GPU)
+Click **Open in Colab** above to run on **Free T4 (`15 GB`)**, **Pro L4 (`24 GB`) / A100 / G4**, or **Kaggle (`30 hrs/wk` free T4)**:
+- Installs lightweight VLM dependencies in ~10 seconds (skips 2.5 GB PaddleOCR/Torch).
+- Opens **1 PR per course** (`ocr/<course_slug>/batch`) with incremental pushes every `5` papers so disconnects never lose work.
+- Automatically scrubs handwritten student PII & handwritten solutions and normalizes LaTeX delimiters before compiling XeLaTeX PDFs.
+- Supports Colab/Kaggle Secret `GITHUB_TOKEN` or built-in **GitHub OAuth Device Flow**, plus optional `AUTO_DISCONNECT` to save Pro compute units.
+
+## Post-Publish Scan Renaming (Works for CPU, Local GPU & Colab)
+After merging OCR PRs into `fast-nuces-peshawar-past-papers`, rename vault scan folders and filenames to Option A canonical naming (`courses/<course>/<canonical_slug>/<canonical_slug>_page_01.jpg`) with zero re-compression:
+```bash
+exam-ocr sync-scans \
+  --archive-dir ../fast-nuces-peshawar-past-papers \
+  --scans-dir ../fast-nuces-peshawar-past-papers-scans \
+  --dry-run
+```
+Remove `--dry-run` to apply; `manifest.json` and `meta.yaml` (`raw_scans_url`) are updated atomically.
 
 ## License
 MIT

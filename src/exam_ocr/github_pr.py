@@ -34,6 +34,11 @@ def queue_branch_name(course_slug: str, paper_slug: str) -> str:
     return f"ocr/{course_slug.strip('/')}/{paper_slug.strip('/')}"
 
 
+def course_batch_branch_name(course_slug: str) -> str:
+    """Deterministic branch name for 1-PR-per-course batch uploads."""
+    return f"ocr/{course_slug.strip('/')}/batch"
+
+
 def _auth_headers(token: str) -> Dict[str, str]:
     return {
         "Authorization": f"Bearer {token}",
@@ -254,6 +259,129 @@ def commit_files_and_open_pr(
     return str(pr["html_url"])
 
 
+def upsert_course_batch_pr(
+    token: str,
+    upstream_owner: str,
+    upstream_repo: str,
+    files: Dict[str, bytes],
+    branch_name: str,
+    commit_message: str,
+    pr_title: str,
+    pr_body: str,
+    base_branch: Optional[str] = None,
+) -> str:
+    """Create or incrementally update a single course-batch branch + Pull Request.
+
+    Prevents PR rate limits (1 PR per course instead of 1 per paper) and lets
+    Colab/GPU workers checkpoint safely every N papers.
+    """
+    if not files:
+        raise GitHubError("No files provided to commit.")
+
+    fork_owner, fork_repo, detected_base = ensure_fork(token, upstream_owner, upstream_repo)
+    base = base_branch or detected_base
+
+    # Check if batch branch already exists on fork
+    branch_exists = False
+    try:
+        ref_data = _api_request(
+            "GET",
+            f"{GITHUB_API_BASE}/repos/{fork_owner}/{fork_repo}/git/ref/heads/{branch_name}",
+            token,
+        )
+        branch_exists = True
+        parent_sha = ref_data["object"]["sha"]
+    except GitHubError:
+        ref_data = _api_request(
+            "GET",
+            f"{GITHUB_API_BASE}/repos/{fork_owner}/{fork_repo}/git/ref/heads/{base}",
+            token,
+        )
+        parent_sha = ref_data["object"]["sha"]
+
+    commit_data = _api_request(
+        "GET",
+        f"{GITHUB_API_BASE}/repos/{fork_owner}/{fork_repo}/git/commits/{parent_sha}",
+        token,
+    )
+    base_tree_sha = commit_data["tree"]["sha"]
+
+    tree_items: List[Dict[str, str]] = []
+    for repo_path, raw_bytes in sorted(files.items()):
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        blob = _api_request(
+            "POST",
+            f"{GITHUB_API_BASE}/repos/{fork_owner}/{fork_repo}/git/blobs",
+            token,
+            json={"content": b64, "encoding": "base64"},
+        )
+        tree_items.append(
+            {
+                "path": repo_path.lstrip("/"),
+                "mode": "100644",
+                "type": "blob",
+                "sha": blob["sha"],
+            }
+        )
+
+    new_tree = _api_request(
+        "POST",
+        f"{GITHUB_API_BASE}/repos/{fork_owner}/{fork_repo}/git/trees",
+        token,
+        json={"base_tree": base_tree_sha, "tree": tree_items},
+    )
+    new_commit = _api_request(
+        "POST",
+        f"{GITHUB_API_BASE}/repos/{fork_owner}/{fork_repo}/git/commits",
+        token,
+        json={"message": commit_message, "tree": new_tree["sha"], "parents": [parent_sha]},
+    )
+
+    if branch_exists:
+        _api_request(
+            "PATCH",
+            f"{GITHUB_API_BASE}/repos/{fork_owner}/{fork_repo}/git/refs/heads/{branch_name}",
+            token,
+            json={"sha": new_commit["sha"], "force": False},
+        )
+    else:
+        _api_request(
+            "POST",
+            f"{GITHUB_API_BASE}/repos/{fork_owner}/{fork_repo}/git/refs",
+            token,
+            json={"ref": f"refs/heads/{branch_name}", "sha": new_commit["sha"]},
+        )
+
+    # Reuse existing open PR for this branch if present
+    existing_prs = _api_request(
+        "GET",
+        f"{GITHUB_API_BASE}/repos/{upstream_owner}/{upstream_repo}/pulls?state=open&head={fork_owner}:{branch_name}",
+        token,
+    )
+    if isinstance(existing_prs, list) and existing_prs:
+        pr_num = existing_prs[0]["number"]
+        updated = _api_request(
+            "PATCH",
+            f"{GITHUB_API_BASE}/repos/{upstream_owner}/{upstream_repo}/pulls/{pr_num}",
+            token,
+            json={"title": pr_title, "body": pr_body},
+        )
+        return str(updated.get("html_url") or existing_prs[0]["html_url"])
+
+    pr = _api_request(
+        "POST",
+        f"{GITHUB_API_BASE}/repos/{upstream_owner}/{upstream_repo}/pulls",
+        token,
+        json={
+            "title": pr_title,
+            "body": pr_body,
+            "head": f"{fork_owner}:{branch_name}",
+            "base": base,
+        },
+    )
+    return str(pr["html_url"])
+
+
 # ---------------------------------------------------------------------------
 # Scan compression + SHA-256 + Offline PR-ready ZIP fallback
 # ---------------------------------------------------------------------------
@@ -287,27 +415,34 @@ def build_meta_yaml(
     raw_scans_url: str,
     hashes: List[str],
     notes: str = "",
+    total_marks: Optional[int] = None,
+    source_scan_slug: Optional[str] = None,
 ) -> str:
     inst_yaml = "[" + ", ".join(f'"{i.strip()}"' for i in instructors if i.strip()) + "]"
     yr = "null" if year is None else str(year)
+    tm = "null" if total_marks is None else str(total_marks)
     note_esc = notes.replace('"', '\\"')
     lines = [
         f"course: {course_code}",
         f"title: {course_title}",
         f"campus: {campus}",
         f"slug: {paper_slug}",
+    ]
+    if source_scan_slug and source_scan_slug != paper_slug:
+        lines.append(f"source_scan_slug: {source_scan_slug}")
+    lines.extend([
         f"year: {yr}",
         f"semester: {semester}",
         f"exam: {exam}",
         f"instructors: {inst_yaml}",
-        f"total_marks: null",
+        f"total_marks: {tm}",
         f"pages: {pages}",
         f"printed_header_verified: {'true' if verified else 'false'}",
         f"transcribed_by: {transcribed_by}",
         f'raw_scans_url: "{raw_scans_url}"',
         f'notes: "{note_esc}"',
         "sha256:",
-    ]
+    ])
     lines.extend(f"  - {h}" for h in hashes)
     return "\n".join(lines) + "\n"
 

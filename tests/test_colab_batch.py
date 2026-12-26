@@ -1,0 +1,259 @@
+"""Unit tests for backend-agnostic PII scrubbing, header slug extraction,
+headless XeLaTeX export, course-batch PR upsert, and Option A scan syncing.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+from exam_ocr.engines.ollama_vlm import extract_header_metadata_from_md, scrub_vlm_markdown
+from exam_ocr.export_pdf import normalize_latex_math, render_md_to_pdf
+from exam_ocr.github_pr import build_meta_yaml, course_batch_branch_name, upsert_course_batch_pr
+from exam_ocr.queue import _match_open_pr, compute_queue
+from exam_ocr.sync_scans import sync_published_scans
+
+
+def test_scrub_vlm_markdown_strips_pii_and_solutions():
+    raw = """# CS2009
+## Student Name: Muhammad Aleem
+## Roll No.: PB-6130
+- **Section:** B
+Roll 22P-1234 and B17-6142
+### Q.1
+State the Master Theorem. [5 marks]
+**Solution:**
+It has three cases.
+More handwritten notes.
+### Q.2
+Explain Dijkstra's algorithm.
+**Answer:** Greedy algorithm.
+---
+"""
+    cleaned, count = scrub_vlm_markdown(raw)
+    assert count >= 6
+    assert "Muhammad Aleem" not in cleaned
+    assert "PB-6130" not in cleaned
+    assert "22P-1234" not in cleaned
+    assert "B17-6142" not in cleaned
+    assert "It has three cases." not in cleaned
+    assert "Greedy algorithm." not in cleaned
+    assert "State the Master Theorem." in cleaned
+    assert "Explain Dijkstra's algorithm." in cleaned
+    assert not cleaned.endswith("---")
+
+
+def test_extract_header_metadata_upgrades_weak_slug():
+    md = """## page_01.jpg (`page_01.jpg`)
+# National University of Computer and Emerging Sciences Peshawar Campus
+Course: Comp. Modeling and Simulation (CS4041)
+Semester: Fall 2024
+Examination: Sessional - I
+Total Marks: 30
+Course Instructor(s): Sara Rehmat
+"""
+    base = {
+        "course_code": "CS4041",
+        "course_title": "Computer Modeling And Simulation",
+        "campus": "Peshawar",
+        "year": 2024,
+        "semester": "Fall",
+        "exam": "Unknown",
+        "instructors": ["Unknown"],
+    }
+    res = extract_header_metadata_from_md(md, "legacy-unsorted", base)
+    assert res["is_mixed_bundle"] is False
+    assert res["year"] == 2024
+    assert res["semester"] == "Fall"
+    assert res["exam"] == "Sessional_1"
+    assert res["total_marks"] == 30
+    assert res["canonical_slug"] == "2024-fall-sessional-1-sara-rehmat"
+    assert res["source_scan_slug"] == "legacy-unsorted"
+
+
+def test_extract_header_metadata_guards_mixed_bundle():
+    md = """## page_01.jpg
+Peshawar Campus
+Semester: Spring 2019
+Examination: Sessional - I
+Instructor: Mr. Ali
+## page_02.jpg
+Peshawar Campus
+Semester: Fall 2022
+Examination: Final
+Instructor: Mr. Bilal
+"""
+    base = {
+        "course_code": "CS1002",
+        "course_title": "Programming Fundamentals",
+        "campus": "Peshawar",
+        "year": None,
+        "semester": "Unknown",
+        "exam": "Unknown",
+        "instructors": ["Unknown"],
+    }
+    res = extract_header_metadata_from_md(md, "legacy-unsorted", base)
+    assert res["is_mixed_bundle"] is True
+    assert res["canonical_slug"] == "legacy-unsorted"
+    assert res["source_scan_slug"] is None
+
+
+def test_normalize_latex_math_and_headless_fallback(tmp_path: Path):
+    norm = normalize_latex_math(r"Inline \(a+b\) and block \[T(n) = T(n/2) + 1\]")
+    assert "$a+b$" in norm
+    assert "$$T(n) = T(n/2) + 1$$" in norm
+
+    out_pdf = tmp_path / "paper.pdf"
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+
+        class _Proc:
+            returncode = 0 if "-tex_math_dollars" in " ".join(cmd) else 1
+            stderr = "math error"
+            stdout = ""
+
+        if _Proc.returncode == 0:
+            out_pdf.write_bytes(b"%PDF-1.4 " + b"0" * 1500)
+        return _Proc()
+
+    with patch("exam_ocr.export_pdf.subprocess.run", side_effect=fake_run):
+        with patch("exam_ocr.export_pdf.shutil.which", return_value=None):
+            assert render_md_to_pdf(r"\[bad \latex\]", out_pdf, "Test") is True
+    assert len(calls) == 2  # Attempt 1 failed -> Attempt 2 safe XeLaTeX succeeded without Chrome
+
+
+def test_queue_matches_batch_pr_and_source_scan_slug():
+    prs = [{"head": {"ref": "ocr/CS1002-pf/batch"}, "title": "OCR CS1002: batch", "html_url": "https://github.com/o/r/pull/9"}]
+    assert _match_open_pr(prs, "CS1002-pf", "2024-fall-final") == "https://github.com/o/r/pull/9"
+
+    scans = {("CS4041-cms", "legacy-unsorted"): ["courses/CS4041-cms/legacy-unsorted/page_01.jpg"]}
+    catalog = {
+        ("CS4041-cms", "2024-fall-sessional-1-sara-rehmat"): {"pages": 1, "transcribed_by": "qwen2.5vl:7b"},
+        ("CS4041-cms", "legacy-unsorted"): {"pages": 1, "transcribed_by": "qwen2.5vl:7b"},
+    }
+    with patch("exam_ocr.queue.fetch_scans_tree", return_value=scans):
+        with patch("exam_ocr.queue.fetch_archive_catalog", return_value=catalog):
+            with patch("exam_ocr.queue.fetch_open_prs", return_value=[]):
+                items = compute_queue("o/scans", "o/archive")
+    assert len(items) == 1
+    assert items[0].status == "done"
+
+
+def test_upsert_course_batch_pr_create_and_update():
+    assert course_batch_branch_name("CS1002-pf") == "ocr/CS1002-pf/batch"
+    meta = build_meta_yaml(
+        course_code="CS4041",
+        course_title="CMS",
+        campus="Peshawar",
+        paper_slug="2024-fall-sessional-1-sara-rehmat",
+        year=2024,
+        semester="Fall",
+        exam="Sessional_1",
+        instructors=["Sara Rehmat"],
+        pages=2,
+        transcribed_by="qwen2.5vl:7b",
+        verified=False,
+        raw_scans_url="https://github.com/o/scans/tree/main/courses/CS4041-cms/legacy-unsorted",
+        hashes=["abc"],
+        total_marks=30,
+        source_scan_slug="legacy-unsorted",
+    )
+    assert "source_scan_slug: legacy-unsorted" in meta
+    assert "total_marks: 30" in meta
+
+    methods = []
+
+    def fake_api(method, url, _tok, **_kw):
+        methods.append((method, url))
+        if method == "GET" and url.endswith("/git/ref/heads/ocr/CS1002-pf/batch"):
+            return {"object": {"sha": "parent123"}}
+        if method == "GET" and "/git/commits/" in url:
+            return {"tree": {"sha": "tree123"}}
+        if method == "POST" and url.endswith("/git/blobs"):
+            return {"sha": "blob123"}
+        if method == "POST" and url.endswith("/git/trees"):
+            return {"sha": "newtree123"}
+        if method == "POST" and url.endswith("/git/commits"):
+            return {"sha": "newcommit123"}
+        if method == "PATCH" and "/git/refs/heads/" in url:
+            return {}
+        if method == "GET" and "/pulls?state=open" in url:
+            return [{"number": 42, "html_url": "https://github.com/o/r/pull/42"}]
+        if method == "PATCH" and url.endswith("/pulls/42"):
+            return {"html_url": "https://github.com/o/r/pull/42"}
+        return {}
+
+    with patch("exam_ocr.github_pr.ensure_fork", return_value=("me", "archive", "main")):
+        with patch("exam_ocr.github_pr._api_request", side_effect=fake_api):
+            url = upsert_course_batch_pr(
+                token="tok",
+                upstream_owner="o",
+                upstream_repo="r",
+                files={"courses/CS1002-pf/papers/p1/paper.md": b"# p1\n"},
+                branch_name="ocr/CS1002-pf/batch",
+                commit_message="msg",
+                pr_title="title",
+                pr_body="body",
+            )
+    assert url == "https://github.com/o/r/pull/42"
+    assert any(m == "PATCH" and "/git/refs/heads/" in u for m, u in methods)
+    assert any(m == "PATCH" and u.endswith("/pulls/42") for m, u in methods)
+
+
+def test_sync_published_scans_option_a_and_idempotent(tmp_path: Path):
+    archive = tmp_path / "archive"
+    scans = tmp_path / "scans"
+
+    pdir = archive / "courses" / "CS4041-cms" / "papers" / "2024-fall-sessional-1-sara-rehmat"
+    pdir.mkdir(parents=True)
+    meta_p = pdir / "meta.yaml"
+    meta_p.write_text(
+        'course: CS4041\nslug: 2024-fall-sessional-1-sara-rehmat\nsource_scan_slug: legacy-unsorted\n'
+        'raw_scans_url: "https://github.com/u/scans/tree/main/courses/CS4041-cms/legacy-unsorted"\n',
+        encoding="utf-8",
+    )
+
+    sdir = scans / "courses" / "CS4041-cms" / "legacy-unsorted"
+    sdir.mkdir(parents=True)
+    (sdir / "page_01.jpg").write_bytes(b"img1")
+    (sdir / "page_02.jpg").write_bytes(b"img2")
+    import hashlib
+    h1 = hashlib.sha256(b"img1").hexdigest()
+    h2 = hashlib.sha256(b"img2").hexdigest()
+    (scans / "manifest.json").write_text(
+        json.dumps({
+            h1: "courses/CS4041-cms/legacy-unsorted/page_01.jpg",
+            h2: "courses/CS4041-cms/legacy-unsorted/page_02.jpg",
+        }),
+        encoding="utf-8",
+    )
+
+    # Dry run does not mutate disk
+    dry = sync_published_scans(archive, scans, dry_run=True)
+    assert dry["folders_renamed"] == 1
+    assert dry["files_renamed"] == 2
+    assert (sdir / "page_01.jpg").exists()
+
+    # Real run renames folder & files to Option A + updates manifest & meta
+    real = sync_published_scans(archive, scans, dry_run=False)
+    assert real["folders_renamed"] == 1
+    assert real["files_renamed"] == 2
+    assert real["meta_updated"] == 1
+    assert not sdir.exists()
+    target = scans / "courses" / "CS4041-cms" / "2024-fall-sessional-1-sara-rehmat"
+    assert (target / "2024-fall-sessional-1-sara-rehmat_page_01.jpg").read_bytes() == b"img1"
+    assert (target / "2024-fall-sessional-1-sara-rehmat_page_02.jpg").read_bytes() == b"img2"
+    man = json.loads((scans / "manifest.json").read_text(encoding="utf-8"))
+    assert man[h1] == "courses/CS4041-cms/2024-fall-sessional-1-sara-rehmat/2024-fall-sessional-1-sara-rehmat_page_01.jpg"
+    meta_after = meta_p.read_text(encoding="utf-8")
+    assert "source_scan_slug:" not in meta_after
+    assert "courses/CS4041-cms/2024-fall-sessional-1-sara-rehmat" in meta_after
+
+    # Second run is completely idempotent
+    again = sync_published_scans(archive, scans, dry_run=True)
+    assert again["folders_renamed"] == 0
+    assert again["files_renamed"] == 0
+    assert again["unchanged"] == 1

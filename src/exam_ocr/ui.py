@@ -147,31 +147,42 @@ def _process_one_item(
     else:
         paper_md_text = f"# {item.course_code} — {item.paper_slug}\n\n[UNCLEAR]\n"
 
+    from .engines.ollama_vlm import extract_header_metadata_from_md
+
+    meta_refined = extract_header_metadata_from_md(paper_md_text, item.paper_slug, meta_guess)
+    canon_slug = meta_refined["canonical_slug"]
+    source_scan_slug = meta_refined.get("source_scan_slug")
+    if source_scan_slug:
+        log_cb(f"Header identified canonical slug: {source_scan_slug} -> {canon_slug}")
+
     pdf_path = run_dir / "paper.pdf"
     render_md_to_pdf(
         paper_md_text,
         pdf_path,
-        title=f"{meta_guess['course_code']} — {item.paper_slug}",
-        header_extra=", ".join(meta_guess["instructors"]),
+        title=f"{meta_refined['course_code']} — {canon_slug}",
+        header_extra=", ".join(meta_refined["instructors"]),
     )
     raw_url = f"https://github.com/{scans_repo.strip()}/tree/main/courses/{item.course_slug}/{item.paper_slug}"
     meta_yaml = build_meta_yaml(
-        course_code=meta_guess["course_code"],
-        course_title=meta_guess["course_title"],
-        campus=meta_guess["campus"],
-        paper_slug=item.paper_slug,
-        year=meta_guess["year"],
-        semester=meta_guess["semester"],
-        exam=meta_guess["exam"],
-        instructors=meta_guess["instructors"],
+        course_code=meta_refined["course_code"],
+        course_title=meta_refined["course_title"],
+        campus=meta_refined["campus"],
+        paper_slug=canon_slug,
+        year=meta_refined["year"],
+        semester=meta_refined["semester"],
+        exam=meta_refined["exam"],
+        instructors=meta_refined["instructors"],
         pages=len(local_imgs),
         transcribed_by=transcribed_by,
         verified=False,
         raw_scans_url=raw_url,
         hashes=hashes,
+        notes=meta_refined.get("notes", ""),
+        total_marks=meta_refined.get("total_marks"),
+        source_scan_slug=source_scan_slug,
     )
 
-    base = f"courses/{item.course_slug}/papers/{item.paper_slug}"
+    base = f"courses/{item.course_slug}/papers/{canon_slug}"
     archive_files: Dict[str, bytes] = {
         f"{base}/meta.yaml": meta_yaml.encode("utf-8"),
         f"{base}/paper.md": paper_md_text.encode("utf-8"),
