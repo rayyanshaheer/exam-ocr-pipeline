@@ -33,7 +33,7 @@ from .queue import QueueItem, actionable_items, compute_queue, download_paper_im
 from .run_pipeline import run_staged
 
 WORK_DIR = Path(os.environ.get("EXAM_OCR_WORK_DIR", "/app/output/workdir"))
-DEFAULT_CLIENT_ID = os.environ.get("EXAM_OCR_GITHUB_CLIENT_ID", "")
+DEFAULT_CLIENT_ID = os.environ.get("EXAM_OCR_GITHUB_CLIENT_ID", "Ov23liTGJi4eBwQ1cFJg")
 DEFAULT_ARCHIVE_REPO = os.environ.get("EXAM_OCR_ARCHIVE_REPO", "rayyanshaheer/fast-nuces-peshawar-past-papers")
 DEFAULT_SCANS_REPO = os.environ.get("EXAM_OCR_SCANS_REPO", "rayyanshaheer/fast-nuces-peshawar-past-papers-scans")
 

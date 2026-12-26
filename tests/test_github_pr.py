@@ -37,6 +37,7 @@ def test_device_flow_no_client_secret():
         })
         res = start_device_flow("Iv1.testclientid", scope="public_repo")
         assert res["user_code"] == "ABCD-1234"
+        assert mock_post.call_args.args[0] == "https://github.com/login/device/code"
         sent_data = mock_post.call_args.kwargs["data"]
         assert "client_secret" not in sent_data
         assert sent_data["scope"] == "public_repo"

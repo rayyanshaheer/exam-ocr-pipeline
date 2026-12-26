@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 from PIL import Image, ImageOps
 
-GITHUB_DEVICE_CODE_URL = "https://github.com/login/oauth/device/code"
+GITHUB_DEVICE_CODE_URL = "https://github.com/login/device/code"
 GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
 GITHUB_API_BASE = "https://api.github.com"
 API_VERSION = "2022-11-28"

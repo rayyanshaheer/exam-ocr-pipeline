@@ -31,7 +31,7 @@ services:
       - PADDLE_HOME=/cache/paddle
       - PIX2TEXT_HOME=/cache/pix2text
       - EXAM_OCR_WORK_DIR=/app/output/workdir
-      - EXAM_OCR_GITHUB_CLIENT_ID=${EXAM_OCR_GITHUB_CLIENT_ID:-}
+      - EXAM_OCR_GITHUB_CLIENT_ID=${EXAM_OCR_GITHUB_CLIENT_ID:-Ov23liTGJi4eBwQ1cFJg}
       - EXAM_OCR_ARCHIVE_REPO=${EXAM_OCR_ARCHIVE_REPO:-rayyanshaheer/fast-nuces-peshawar-past-papers}
       - EXAM_OCR_SCANS_REPO=${EXAM_OCR_SCANS_REPO:-rayyanshaheer/fast-nuces-peshawar-past-papers-scans}
     volumes:
