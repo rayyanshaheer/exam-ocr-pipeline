@@ -118,12 +118,12 @@ def _render_header_modern_two_col(doc: ExamDocument) -> str:
         r"\begin{tabular}{@{}p{0.26\textwidth}@{\hspace{0.03\textwidth}}p{0.26\textwidth}@{\hspace{0.10\textwidth}}p{0.35\textwidth}@{}}",
         r"  \rule{\linewidth}{0.6pt} & \rule{\linewidth}{0.6pt} & \rule{\linewidth}{0.6pt}\\",
         r"  Roll No & Section & Student Signature",
-        r"\end{tabular}",
-        r"\vspace{5pt}",
+        r"\end{tabular}\par",
+        r"\vspace{6pt}",
     ]
     if doc.layout.do_not_write_line:
-        lines.append(r"\noindent{\small\textbf{Do not write below this line:}}\\[-4pt]")
-    lines.append(r"\noindent\rule{\textwidth}{1.0pt}")
+        lines.append(r"\noindent{\small\textbf{Do not write below this line:}}\par\vspace{-3pt}")
+    lines.append(r"\noindent\rule{\textwidth}{1.0pt}\par")
     return "\n".join(x for x in lines if x != "")
 
 
@@ -160,9 +160,9 @@ def _render_header_classic_letterhead(doc: ExamDocument, logo_dir: Optional[Path
         marks_line += rf"\quad\textbf{{Weightage:}} {_escape_plain_latex(h.weightage)}"
 
     parts.extend([
-        r"\vspace{8pt}",
-        r"\noindent Student Name: \rule{5.2cm}{0.5pt}\hfill Section: \rule{1.8cm}{0.5pt}\hfill Roll No: \rule{2.8cm}{0.5pt}",
-        r"\vspace{5pt}",
+        r"\par\vspace{8pt}",
+        r"\noindent Student Name: \rule{5.0cm}{0.5pt}\hfill Section: \rule{1.8cm}{0.5pt}\hfill Roll No: \rule{2.8cm}{0.5pt}\par",
+        r"\vspace{6pt}",
         r"\noindent\begin{minipage}[t]{0.52\textwidth}",
         rf"  \textbf{{Program:}} {escape_latex_preserving_math(h.program)}\\" if h.program else "",
         rf"  \textbf{{Semester:}} {escape_latex_preserving_math(h.semester)}\\" if h.semester else "",
@@ -174,13 +174,13 @@ def _render_header_classic_letterhead(doc: ExamDocument, logo_dir: Optional[Path
         rf"  \textbf{{Total Marks:}} {marks_line}\\",
         rf"  \textbf{{Date:}} {escape_latex_preserving_math(h.date)}\\" if h.date else "",
         rf"  \textbf{{Instructor:}} {escape_latex_preserving_math(h.instructors)}",
-        r"\end{minipage}",
-        r"\vspace{4pt}",
-        r"\noindent\rule{\textwidth}{0.9pt}",
+        r"\end{minipage}\par",
+        r"\vspace{5pt}",
+        r"\noindent\rule{\textwidth}{0.9pt}\par",
     ])
     if doc.layout.note_lines:
-        parts.append(rf"\noindent\textbf{{{_escape_plain_latex(doc.layout.note_title)}}} " + " ".join(escape_latex_preserving_math(x) for x in doc.layout.note_lines))
-        parts.append(r"\noindent\rule{\textwidth}{0.9pt}")
+        parts.append(r"\vspace{2pt}\noindent\textbf{" + _escape_plain_latex(doc.layout.note_title) + "} " + " ".join(escape_latex_preserving_math(x) for x in doc.layout.note_lines) + r"\par")
+        parts.append(r"\vspace{1pt}\noindent\rule{\textwidth}{0.9pt}\par")
     return "\n".join(x for x in parts if x != "")
 
 
@@ -196,12 +196,12 @@ def _render_header_compact_quiz(doc: ExamDocument, logo_dir: Optional[Path] = No
         rf"  {{\footnotesize\textbf{{of Computer \& Emerging Sciences — {_escape_plain_latex(h.campus or 'Peshawar Campus')}}}}}\\[4pt]",
         rf"  {{\large\textbf{{{escape_latex_preserving_math(h.exam_type)}}}}}",
         r"\end{minipage}%",
-        r"\begin{minipage}[c]{0.15\textwidth}\raggedleft " + _logo_box("NUCES", right_img, 1.6) + r"\end{minipage}",
+        r"\begin{minipage}[c]{0.15\textwidth}\raggedleft " + _logo_box("NUCES", right_img, 1.6) + r"\end{minipage}\par",
         r"\vspace{6pt}",
         r"\noindent Student Name: \rule{4.6cm}{0.5pt}\hfill Section: \rule{1.5cm}{0.5pt}\hfill Roll No: \rule{2.6cm}{0.5pt}\\[3pt]",
         rf"\noindent\textbf{{Semester:}} {escape_latex_preserving_math(h.semester)} \hfill \textbf{{Course:}} {escape_latex_preserving_math(h.title)} \hfill \textbf{{Total Marks:}} {_escape_plain_latex(h.total_marks)}\\[2pt]",
-        rf"\noindent\textbf{{Time Allowed:}} {escape_latex_preserving_math(h.total_time)} \hfill \textbf{{Date:}} {escape_latex_preserving_math(h.date)}",
-        r"\vspace{3pt}\noindent\rule{\textwidth}{0.9pt}",
+        rf"\noindent\textbf{{Time Allowed:}} {escape_latex_preserving_math(h.total_time)} \hfill \textbf{{Date:}} {escape_latex_preserving_math(h.date)}\par",
+        r"\vspace{3pt}\noindent\rule{\textwidth}{0.9pt}\par",
     ]
     return "\n".join(lines)
 
@@ -330,7 +330,9 @@ def _render_question(q: ExamQuestion, assets_dir: Path) -> str:
     if q.clo_tag:
         meta_bits.append(rf"\textit{{({_escape_plain_latex(q.clo_tag)})}}")
     suffix = (" " + " ".join(meta_bits)) if meta_bits else ""
-    parts = [rf"\vspace{{5pt}}", rf"\noindent\textbf{{{_escape_plain_latex(q.label)}:}} {escape_latex_preserving_math(q.prompt_latex)}{suffix}"]
+    lbl_clean = q.label.strip()
+    lbl_disp = lbl_clean if lbl_clean.endswith((":", ")", ".")) else f"{lbl_clean}:"
+    parts = [rf"\vspace{{5pt}}", rf"\noindent\textbf{{{_escape_plain_latex(lbl_disp)}}} {escape_latex_preserving_math(q.prompt_latex)}{suffix}\par"]
 
     if q.blocks:
         for blk in q.blocks:
