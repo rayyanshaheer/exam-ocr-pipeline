@@ -566,3 +566,84 @@ def test_pdf_maxwidth_header_subscripts_watermarks_and_lists(tmp_path: Path):
     # List spacing after prose
     lst = structure_exam_markdown("Constraints:\n- First item\n- Second item")
     assert "Constraints:\n\n- First item\n- Second item" in lst
+
+
+def test_option4_zoomed_crop_dual_mode_and_false_crop_gate(tmp_path: Path):
+    from PIL import Image
+    from exam_ocr.engines.ollama_vlm import build_figure_analysis_prompt
+
+    img_p = tmp_path / "page_01.jpg"
+    Image.new("RGB", (1000, 1000), color="white").save(img_p)
+    assets_dir = tmp_path / "assets"
+
+    # 1. False-crop gate deletes cropped PNG and strips placeholder
+    md_in = "Before\n[[FIGURE: 100,100,600,400 | Prose paragraph]]\nAfter"
+    out_drop, created_drop = materialize_figures(
+        md_in, img_p, assets_dir, page_num=1, figure_specs={"fig_p01_01.png": "NOT_A_FIGURE"}
+    )
+    assert created_drop == []
+    assert not (assets_dir / "fig_p01_01.png").exists()
+    assert "[[FIGURE:" not in out_drop
+    assert "![" not in out_drop
+
+    # 2. Mermaid spec attaches collapsible <details> block; PDF export strips it
+    mermaid = "```mermaid\ngraph TD\n  A -->|6| B\n```"
+    out_ok, created_ok = materialize_figures(
+        "Before\n[[FIGURE: 100,100,600,400 | Search tree]]\nAfter",
+        img_p,
+        assets_dir,
+        page_num=1,
+        figure_specs={"fig_p01_01.png": mermaid},
+    )
+    assert len(created_ok) == 1
+    assert "![Search tree](assets/fig_p01_01.png)" in out_ok
+    assert "<details>\n<summary>Diagram data (AI-readable)</summary>" in out_ok
+    assert "graph TD" in out_ok
+
+    pdf_md = clean_md_for_pandoc(out_ok)
+    assert "![Search tree](assets/fig_p01_01.png)" in pdf_md
+    assert "<details>" not in pdf_md
+    assert "graph TD" not in pdf_md
+
+    # 3. run_vlm_batch invokes zoomed-crop specialist call and persists figure_specs
+    p_prompt = build_figure_analysis_prompt("Game tree")
+    assert "NOT_A_FIGURE" in p_prompt
+    assert "mermaid" in p_prompt
+
+    calls = []
+
+    def _fake_call(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return {
+                "ok": True,
+                "text": "Q1: Solve.\n[[FIGURE: 100,100,600,400 | Game tree]]",
+                "elapsed_sec": 1.0,
+                "model": "qwen3-vl:32b-instruct",
+            }
+        return {
+            "ok": True,
+            "text": mermaid,
+            "elapsed_sec": 0.4,
+            "eval_count": 30,
+            "model": "qwen3-vl:32b-instruct",
+        }
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    with patch("exam_ocr.engines.ollama_vlm.call_ollama_vision", side_effect=_fake_call):
+        run_vlm_batch(
+            target_root=run_dir,
+            targets=[("page_01.jpg", img_p)],
+            model="qwen3-vl:32b-instruct",
+            max_dim=2048,
+            auto_pull=False,
+            verify_pass=False,
+            analyze_figures=True,
+        )
+    assert len(calls) == 2
+    saved = json.loads((run_dir / "OCR_Output" / "vlm" / "json" / "page_01.json").read_text(encoding="utf-8"))
+    assert saved["figure_specs"]["fig_p01_01.png"] == mermaid
+    by_paper = list((run_dir / "OCR_Output" / "vlm" / "by_paper").glob("*.md"))
+    assert len(by_paper) == 1
+    assert "<summary>Diagram data (AI-readable)</summary>" in by_paper[0].read_text(encoding="utf-8")

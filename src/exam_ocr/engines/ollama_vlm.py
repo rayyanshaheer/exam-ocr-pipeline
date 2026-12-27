@@ -36,7 +36,7 @@ Strict rules:
 1. Ignore ALL handwritten ink AND ALL student PII fields (Student Name, Roll No, Reg No, Section, Student Signature), even if printed inside a header table. Also ignore grades, redaction boxes, and handwritten solutions.
 2. Preserve exact printed header metadata ONLY if actually printed on this page (one `**Label:** Value` line or a clean Markdown table separated from the body by a blank line). On continuation pages (Page 2, Page 3, ...) that do not have an exam header block, start directly with the first printed question or text — NEVER invent or output `[UNCLEAR]` metadata lines like `Date: [UNCLEAR]` or `CLO Headings: [UNCLEAR]`.
 3. Write ALL math expressions, Greek letters (\\eta, \\Delta, \\sigma, \\Omega, \\Theta), subscripts (x_0, W_i), superscripts (x_0^2), fractions, square roots, and recurrences in clean LaTeX using $...$ for inline and $$...$$ for display equations.
-4. Format ALL tabular data (grids, matrices, schedules, comparison tables) as valid GitHub-Flavored Markdown tables (`| Col 1 | Col 2 |` followed by `| --- | --- |`) with a blank line BEFORE and AFTER every table.
+4. Format ALL tabular data (grids, matrices, schedules, comparison tables) as valid GitHub-Flavored Markdown tables (`| Col 1 | Col 2 |` followed by `| --- | --- |`) with a blank line BEFORE and AFTER every table. If any table cell is visually grayed-out, shaded, or crossed-out (e.g., unavailable time slots or don't-care cells), explicitly write [SHADED] inside that cell instead of leaving it blank.
 5. Format ALL pseudocode, source code, and **Input / Output / Sample Input / Sample Output / Console trace boxes** inside fenced code blocks (```text ... ``` or ```cpp ... ```), preserving indentation and preceded by a standalone `**Input:**` or `**Output:**` label.
 6. Visual Diagrams / Figures: ONLY emit a figure tag when a visual diagram, graph, tree, state machine, perceptron, circuit, chessboard/grid graphic, or plot is ACTUALLY PRINTED on THIS page — NEVER emit a figure tag for blank answer space, printed question prose, "Draw an example..." prompts, or when text references a figure on another page (e.g., "shown in Figure 1" when Figure 1 is on page 2). Do NOT draw ASCII art and do NOT fake it as an empty table. Emit a standalone placeholder line at its exact place in the question:
    [[FIGURE: x1,y1,x2,y2 | concise description]]
@@ -163,7 +163,7 @@ def build_verify_prompt(
     return f"""You are a strict university exam OCR auditor. Compare the DRAFT MARKDOWN below carefully against the attached exam paper image (use 0 to 1000 normalized coordinates for any [[FIGURE: ...]] box) and fix EVERY error.
 
 Audit checklist:
-1. TABLES: Check every single cell (especially small 0/1 digits, blank cells, labels, and row alignment) against the printed image. Do NOT guess or leave a clearly printed digit blank.
+1. TABLES: Check every single cell (especially small 0/1 digits, blank cells, labels, and row alignment) against the printed image. Do NOT guess or leave a clearly printed digit blank. If any table cell is visually grayed-out, shaded, or crossed-out (e.g., unavailable time slots or don't-care cells), explicitly write [SHADED] inside that cell instead of leaving it blank.
 2. MATH & NUMBERS: Check every numeric tuple/vector (e.g., `(0.0, 0.0, 0.0)` — count the exact number of elements!), subscript (`w_0`, `x_0`), exponent (`x_0^2`), Greek symbol (`\\eta`, `\\Delta`, `\\sigma`, `\\Omega`, `\\Theta`), and equation term against the printed image.
 3. FIGURES: Audit every `[[FIGURE: x1,y1,x2,y2 | description]]` tag:
    - DELETE any false figure tag placed on blank answer space, printed question prose, a "Draw an example..." prompt, or a reference to a figure on another page (ONLY box an actual drawing/diagram visibly rendered on THIS page).
@@ -174,6 +174,26 @@ Audit checklist:
 
 DRAFT MARKDOWN:
 {draft_md}"""
+
+
+def build_figure_analysis_prompt(desc: str) -> str:
+    return f"""You are a precise exam diagram parser inspecting a zoomed-in crop labeled: "{desc}".
+Ignore any handwritten student ink.
+
+FIRST — False-crop gate:
+If this cropped image contains ONLY printed question text/paragraphs, blank answer space, or headers/footers with NO actual visual diagram, graph, tree, grid, circuit, plot, or schematic, output ONLY the exact token:
+NOT_A_FIGURE
+
+Otherwise, produce a concise, exact, AI-readable representation of ONLY the printed graphic:
+1. For trees, search graphs, Min/Max game trees, neural networks, flowcharts, FSM/automata, or ER diagrams:
+   - Output a valid ```mermaid``` code block (e.g. `graph TD`, `graph LR`, or `stateDiagram-v2`) preserving EVERY node label, directed arrow, edge weight/cost, and leaf value.
+   - Add 1-3 short bullet notes below the block for extra visual annotations (e.g., Min/Max levels, start/accept states, heuristic table refs).
+2. For chessboards / N-Queens grids, matrices, Karnaugh maps, or shaded schedules:
+   - Output an exact Markdown table or 1-indexed `(row, col)` coordinate list marking every symbol and any `[SHADED]` cell.
+3. For digital logic circuits, plots, or curves:
+   - Output an exact gate/input/output wiring list or axis labels and key plotted coordinates.
+
+Output ONLY `NOT_A_FIGURE` OR the Markdown/Mermaid diagram specification — no preamble or commentary."""
 
 
 def call_ollama_vision(
@@ -429,8 +449,15 @@ def materialize_figures(
     assets_dir: Path,
     page_num: int,
     sent_size: Optional[Tuple[int, int]] = None,
+    figure_specs: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, List[Path]]:
-    """Replace `[[FIGURE: x1,y1,x2,y2 | desc]]` placeholders with cropped, cleaned PNGs."""
+    """Replace `[[FIGURE: x1,y1,x2,y2 | desc]]` placeholders with cropped, cleaned PNGs.
+
+    When `figure_specs` maps `fig_pXX_YY.png` to:
+      - `"NOT_A_FIGURE"`: deletes any cropped PNG and strips the tag completely.
+      - a Markdown/Mermaid spec: attaches a collapsible `<details>` block below the image
+        for AI agents (stripped during PDF export so printed PDFs stay clean).
+    """
     created: List[Path] = []
     fig_idx = 0
 
@@ -470,11 +497,23 @@ def materialize_figures(
         fig_idx += 1
         out_name = f"fig_p{page_num:02d}_{fig_idx:02d}.png"
         out_path = assets_dir / out_name
+        spec = (figure_specs or {}).get(out_name)
+        if spec and spec.strip().upper().startswith("NOT_A_FIGURE"):
+            out_path.unlink(missing_ok=True)
+            return ""
         try:
             from exam_ocr.reconstruct.figures import crop_and_clean_figure
 
             crop_and_clean_figure(source_image_path, out_path, (nx1, ny1, nx2, ny2))
             created.append(out_path)
+            if spec and spec.strip():
+                return (
+                    f"\n![{desc}](assets/{out_name})\n\n"
+                    "<details>\n"
+                    "<summary>Diagram data (AI-readable)</summary>\n\n"
+                    f"{spec.strip()}\n\n"
+                    "</details>\n"
+                )
             return f"\n![{desc}](assets/{out_name})\n"
         except Exception as exc:
             logger.warning("Failed to crop figure %s from %s: %s", out_name, source_image_path.name, exc)
@@ -650,6 +689,7 @@ def write_vlm_markdowns(target_root: Path) -> None:
                 assets_dir,
                 page_num=idx + 1,
                 sent_size=sent_size,
+                figure_specs=pg.get("figure_specs"),
             )
             cleaned = structure_exam_markdown(cleaned)
             parts.append(cleaned)
@@ -669,6 +709,7 @@ def run_vlm_batch(
     resume: bool = True,
     auto_pull: bool = True,
     verify_pass: bool = False,
+    analyze_figures: bool = True,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
 ) -> Dict:
     base_host = (host or default_ollama_host()).rstrip("/")
@@ -741,6 +782,50 @@ def run_vlm_batch(
                         )
                 except Exception as vexc:
                     logger.warning("[%d/%d] Pass-2 verify skipped for %s (keeping Pass 1): %s", idx, len(targets), rel, vexc)
+            if analyze_figures and "[[FIGURE:" in res["text"]:
+                cleaned_for_figs, _ = scrub_vlm_markdown(res["text"].strip())
+                fig_descs = [m.group(5).strip() for m in _FIGURE_TAG_RE.finditer(cleaned_for_figs)]
+                _tmp_md, created_figs = materialize_figures(
+                    cleaned_for_figs,
+                    color_path,
+                    target_root / "assets",
+                    page_num=idx,
+                    sent_size=(sent_w, sent_h),
+                )
+                figure_specs: Dict[str, str] = {}
+                for f_idx, fig_path in enumerate(created_figs):
+                    desc = fig_descs[f_idx] if f_idx < len(fig_descs) else fig_path.stem
+                    try:
+                        fig_b64, _fw, _fh = encode_image_b64_with_size(fig_path, max_dim=1536)
+                        f_res = call_ollama_vision(
+                            host=base_host,
+                            model=model,
+                            image_b64=fig_b64,
+                            timeout_sec=min(timeout_sec, 180),
+                            num_ctx=4096,
+                            num_thread=threads,
+                            num_gpu=num_gpu,
+                            prompt_override=build_figure_analysis_prompt(desc),
+                        )
+                        ans = (f_res.get("text") or "").strip()
+                        res["elapsed_sec"] = round(res["elapsed_sec"] + float(f_res.get("elapsed_sec") or 0.0), 2)
+                        if ans.upper().startswith("NOT_A_FIGURE"):
+                            fig_path.unlink(missing_ok=True)
+                            figure_specs[fig_path.name] = "NOT_A_FIGURE"
+                            logger.info(
+                                "[%d/%d] Dropped false figure crop %s (NOT_A_FIGURE)",
+                                idx, len(targets), fig_path.name,
+                            )
+                        elif ans:
+                            figure_specs[fig_path.name] = ans
+                            logger.info(
+                                "[%d/%d] Analyzed diagram %s in %.1fs (eval=%s)",
+                                idx, len(targets), fig_path.name, float(f_res.get("elapsed_sec") or 0.0), f_res.get("eval_count"),
+                            )
+                    except Exception as fexc:
+                        logger.warning("[%d/%d] Diagram analysis skipped for %s: %s", idx, len(targets), fig_path.name, fexc)
+                if figure_specs:
+                    res["figure_specs"] = figure_specs
             res["source_relpath"] = rel
             res["sent_width"] = sent_w
             res["sent_height"] = sent_h

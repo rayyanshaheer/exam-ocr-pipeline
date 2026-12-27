@@ -51,8 +51,9 @@ def sort_key_folder(folder: str) -> Tuple[int, str]:
 
 def clean_md_for_pandoc(md: str) -> str:
     md = _CTRL_RE.sub("", md)
-    # Strip HTML review comments so PDF stays clean for reading/studying.
+    # Strip HTML review comments and collapsible AI-readable diagram blocks so PDF stays clean.
     md = re.sub(r"<!--\s*REVIEW:.*?-->", "", md)
+    md = re.sub(r"<details\b[^>]*>.*?</details>", "", md, flags=re.I | re.S)
     replacements = {
         "Ω": r"$\Omega$",
         "Θ": r"$\Theta$",
