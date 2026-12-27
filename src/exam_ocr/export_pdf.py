@@ -74,18 +74,50 @@ def clean_md_for_pandoc(md: str) -> str:
         "∑": r"$\sum$",
         "∏": r"$\prod$",
         "∫": r"$\int$",
-        "²": r"$^2$",
-        "³": r"$^3$",
+        "₀": r"$_0$",
         "₁": r"$_1$",
         "₂": r"$_2$",
+        "₃": r"$_3$",
+        "₄": r"$_4$",
+        "₅": r"$_5$",
+        "₆": r"$_6$",
+        "₇": r"$_7$",
+        "₈": r"$_8$",
+        "₉": r"$_9$",
+        "⁰": r"$^0$",
+        "¹": r"$^1$",
+        "²": r"$^2$",
+        "³": r"$^3$",
+        "⁴": r"$^4$",
+        "⁵": r"$^5$",
+        "⁶": r"$^6$",
+        "⁷": r"$^7$",
+        "⁸": r"$^8$",
+        "⁹": r"$^9$",
+        "⁺": r"$^+$",
+        "⁻": r"$^-$",
+        "ⁿ": r"$^n$",
         "√": r"$\sqrt{}$",
+        "÷": r"$\div$",
+        "·": r"$\cdot$",
         "≤": r"$\le$",
         "≥": r"$\ge$",
         "≠": r"$\neq$",
         "×": r"$\times$",
         "→": r"$\to$",
         "←": r"$\leftarrow$",
+        "↔": r"$\leftrightarrow$",
+        "⇒": r"$\Rightarrow$",
+        "⇔": r"$\Leftrightarrow$",
         "∈": r"$\in$",
+        "⊂": r"$\subset$",
+        "⊆": r"$\subseteq$",
+        "∪": r"$\cup$",
+        "∩": r"$\cap$",
+        "∅": r"$\emptyset$",
+        "∧": r"$\land$",
+        "∨": r"$\lor$",
+        "¬": r"$\neg$",
         "∀": r"$\forall$",
         "∃": r"$\exists$",
     }
@@ -100,6 +132,10 @@ def clean_md_for_pandoc(md: str) -> str:
         if in_code:
             out_lines.append(line)
             continue
+        if line.strip().startswith("|"):
+            line = re.sub(r"<br\s*/?>", " ", line, flags=re.I)
+        else:
+            line = re.sub(r"<br\s*/?>", "  \n", line, flags=re.I)
         parts = math_split_re.split(line)
         for p_idx in range(0, len(parts), 2):
             seg = parts[p_idx]
@@ -205,8 +241,11 @@ _EXAM_LATEX_HEADER = r"""\usepackage{xcolor}
 \usepackage{lastpage}
 \usepackage{booktabs}
 \usepackage{array}
-\usepackage[export]{adjustbox}
-\setkeys{Gin}{max width=0.82\linewidth, max height=0.38\textheight, keepaspectratio}
+\makeatletter
+\def\maxwidth{\ifdim\Gin@nat@width>0.88\linewidth 0.88\linewidth\else\Gin@nat@width\fi}
+\def\maxheight{\ifdim\Gin@nat@height>0.42\textheight 0.42\textheight\else\Gin@nat@height\fi}
+\makeatother
+\setkeys{Gin}{width=\maxwidth,height=\maxheight,keepaspectratio}
 \setlength{\tabcolsep}{5pt}
 
 \tcbset{
@@ -281,6 +320,7 @@ _TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$
 _SUBPART_LINE_RE = re.compile(
     r"^\s*(?:(?:\*\*)?(?:Question\s*#?\s*\d+|Q\.?\s*\d+|NOTE:|Note:)\b|\[Marks:|[A-Ha-h]\.\s+\S|\([a-zA-Z0-9]+\)\s+\S)"
 )
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*]\s+\S|\d+[.)]\s+\S)")
 
 
 def structure_exam_markdown(md_text: str) -> str:
@@ -387,22 +427,28 @@ def structure_exam_markdown(md_text: str) -> str:
                 continue
             if _HEADER_STOP_RE.match(line) or header_seen >= 20:
                 in_header = False
-                out.append(line)
-                i += 1
-                continue
-            header_seen += 1
-            if len(stripped) <= 75 and i + 1 < len(lines):
-                nxt = lines[i + 1].strip()
-                if nxt and not _HEADER_STOP_RE.match(lines[i + 1]) and not stripped.endswith("  "):
-                    out.append(line.rstrip() + "  ")
-                    i += 1
-                    continue
+            else:
+                header_seen += 1
+                if len(stripped) <= 75 and i + 1 < len(lines):
+                    nxt = lines[i + 1].strip()
+                    if nxt and not _HEADER_STOP_RE.match(lines[i + 1]) and not stripped.endswith("  "):
+                        out.append(line.rstrip() + "  ")
+                        i += 1
+                        continue
 
         if (
             out
             and out[-1].strip()
             and not out[-1].strip().startswith(("#", "<!--", "|"))
             and _SUBPART_LINE_RE.match(line)
+        ):
+            out.append("")
+        elif (
+            out
+            and out[-1].strip()
+            and not out[-1].strip().startswith(("#", "<!--", "|", "-", "*"))
+            and not re.match(r"^\s*\d+[.)]\s+", out[-1])
+            and _LIST_ITEM_RE.match(line)
         ):
             out.append("")
         out.append(line)
@@ -504,6 +550,7 @@ def render_md_to_pdf(md_text: str, out_pdf: Path, title: str, header_extra: str 
         "-f", "markdown-implicit_figures-tex_math_dollars-raw_tex",
         "--pdf-engine=xelatex",
         f"--resource-path={out_pdf.parent}",
+        "-H", str(tmp_header),
         "-V", "geometry:margin=0.65in",
         "-V", "fontsize=10pt",
         "-V", "colorlinks=true",

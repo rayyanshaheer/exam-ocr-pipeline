@@ -38,7 +38,7 @@ Strict rules:
 3. Write ALL math expressions, Greek letters (\\eta, \\Delta, \\sigma, \\Omega, \\Theta), subscripts (x_0, W_i), superscripts (x_0^2), fractions, square roots, and recurrences in clean LaTeX using $...$ for inline and $$...$$ for display equations.
 4. Format ALL tabular data (grids, matrices, schedules, comparison tables) as valid GitHub-Flavored Markdown tables (`| Col 1 | Col 2 |` followed by `| --- | --- |`) with a blank line BEFORE and AFTER every table.
 5. Format ALL pseudocode, source code, and **Input / Output / Sample Input / Sample Output / Console trace boxes** inside fenced code blocks (```text ... ``` or ```cpp ... ```), preserving indentation and preceded by a standalone `**Input:**` or `**Output:**` label.
-6. Visual Diagrams / Figures: ONLY emit a figure tag when a visual diagram, graph, tree, state machine, perceptron, circuit, chessboard/grid graphic, or plot is ACTUALLY PRINTED on the image — NEVER emit a figure tag for blank answer space or "Draw an example..." questions. Do NOT draw ASCII art and do NOT fake it as an empty table. Emit a standalone placeholder line at its exact place in the question:
+6. Visual Diagrams / Figures: ONLY emit a figure tag when a visual diagram, graph, tree, state machine, perceptron, circuit, chessboard/grid graphic, or plot is ACTUALLY PRINTED on THIS page — NEVER emit a figure tag for blank answer space, printed question prose, "Draw an example..." prompts, or when text references a figure on another page (e.g., "shown in Figure 1" when Figure 1 is on page 2). Do NOT draw ASCII art and do NOT fake it as an empty table. Emit a standalone placeholder line at its exact place in the question:
    [[FIGURE: x1,y1,x2,y2 | concise description]]
    using TIGHT normalized integer coordinates (x1, y1) top-left to (x2, y2) bottom-right on a 0 to 1000 scale (0,0 = top-left, 1000,1000 = bottom-right) around ONLY the graphic and its diagram labels, excluding surrounding question prose, equations above, and footers below.
 7. Do NOT solve the questions, add commentary, or repeat page footers like `Page 2 of 3`.
@@ -166,7 +166,7 @@ Audit checklist:
 1. TABLES: Check every single cell (especially small 0/1 digits, blank cells, labels, and row alignment) against the printed image. Do NOT guess or leave a clearly printed digit blank.
 2. MATH & NUMBERS: Check every numeric tuple/vector (e.g., `(0.0, 0.0, 0.0)` — count the exact number of elements!), subscript (`w_0`, `x_0`), exponent (`x_0^2`), Greek symbol (`\\eta`, `\\Delta`, `\\sigma`, `\\Omega`, `\\Theta`), and equation term against the printed image.
 3. FIGURES: Audit every `[[FIGURE: x1,y1,x2,y2 | description]]` tag:
-   - DELETE any false figure tag placed on blank answer space or a "Draw an example..." prompt.
+   - DELETE any false figure tag placed on blank answer space, printed question prose, a "Draw an example..." prompt, or a reference to a figure on another page (ONLY box an actual drawing/diagram visibly rendered on THIS page).
    - TIGHTEN any box that includes surrounding question prose, equations above, or footers below so it wraps ONLY the printed graphic and its own labels.
    - ADD a tight `[[FIGURE: x1,y1,x2,y2 | description]]` tag if any printed diagram, graph, chessboard/grid, or perceptron was missed.
 4. CLEANLINESS: Keep zero handwritten ink, zero student PII (Student Name, Roll No, Section, Signature even inside tables), zero fake `[UNCLEAR]` continuation headers, and zero duplicate `Page X of Y` footers.
@@ -331,6 +331,12 @@ _FAKE_META_UNCLEAR_RE = re.compile(
     re.I,
 )
 _PAGE_FOOTER_RE = re.compile(r"^\s*(?:\*\*)?Page\s+\d+\s+of\s+\d+(?:\*\*)?\s*$", re.I)
+_WATERMARK_OR_FORM_RE = re.compile(
+    r"^\s*(?:(?:CS\s+)?Scanned\s+with\s+CamScanner|Scanned\s+by\s+TapScanner|"
+    r"(?:Roll\s*No\.?|Student\s+Name|Section|Student\s+Signature)\s*[_\-.]{3,}.*|"
+    r"Do\s+not\s+write\s+below\s+this\s+line)\s*$",
+    re.I,
+)
 _SEP_ROW_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$")
 _FIGURE_TAG_RE = re.compile(
     r"\[\[FIGURE:\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*\|\s*([^\]]+)\]\]"
@@ -386,7 +392,7 @@ def scrub_vlm_markdown(text: str) -> Tuple[str, int]:
         if _INLINE_SOL_RE.match(line):
             redactions += 1
             continue
-        if _PII_TABLE_ROW_RE.match(line) or _FAKE_META_UNCLEAR_RE.match(line) or _PAGE_FOOTER_RE.match(line):
+        if _PII_TABLE_ROW_RE.match(line) or _FAKE_META_UNCLEAR_RE.match(line) or _PAGE_FOOTER_RE.match(line) or _WATERMARK_OR_FORM_RE.match(line):
             redactions += 1
             continue
         if _PII_LINE_RE.match(line):

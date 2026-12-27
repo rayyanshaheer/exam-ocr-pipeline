@@ -516,3 +516,53 @@ b. Compute gradient."""
         call_ollama_vision("http://127.0.0.1:11434", "qwen3-vl:32b", "b64", img_size=(1536, 2048))
     assert "think" not in captured[0]
     assert captured[1].get("think") is False
+
+
+def test_pdf_maxwidth_header_subscripts_watermarks_and_lists(tmp_path: Path):
+    from exam_ocr.export_pdf import _EXAM_LATEX_HEADER, render_md_to_pdf
+
+    assert r"\def\maxwidth" in _EXAM_LATEX_HEADER
+    assert r"\def\maxheight" in _EXAM_LATEX_HEADER
+    assert "adjustbox" not in _EXAM_LATEX_HEADER
+
+    # Attempt 2 safe_cmd must also pass -H so fallback XeLaTeX constrains images
+    calls = []
+
+    def _fake_run(cmd, **_kw):
+        calls.append(cmd)
+        class _P:
+            returncode = 1 if len(calls) == 1 else 0
+            stderr = "latex err"
+            stdout = ""
+        if len(calls) == 2:
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"%PDF-1.4 " + b"0" * 1200)
+        return _P()
+
+    with patch("exam_ocr.export_pdf.subprocess.run", side_effect=_fake_run):
+        ok = render_md_to_pdf("hello", tmp_path / "out.pdf", title="T", header_extra="H")
+    assert ok is True
+    assert "-H" in calls[1]
+
+    # Subscripts / superscripts / <br> cleanup
+    cleaned_md = clean_md_for_pandoc("Weights: w₃, w₄, w₅, w₆ and x⁹<br>next\n| A | B |\n| --- | --- |\n| p1<br>p2 | q |")
+    assert r"w$_3$, w$_4$, w$_5$, w$_6$" in cleaned_md
+    assert r"x$^9$" in cleaned_md
+    assert "| p1 p2 | q |" in cleaned_md
+    assert "<br>" not in cleaned_md
+
+    # CamScanner + blank Roll No form line + "Do not write below this line"
+    scrubbed, cnt = scrub_vlm_markdown(
+        "CS Scanned with CamScanner\n"
+        "Roll No ________ Section ________ Student Signature ________\n"
+        "Do not write below this line\n"
+        "Q1: Real question."
+    )
+    assert cnt == 3
+    assert "CamScanner" not in scrubbed
+    assert "Roll No" not in scrubbed
+    assert "Do not write below" not in scrubbed
+    assert "Q1: Real question." in scrubbed
+
+    # List spacing after prose
+    lst = structure_exam_markdown("Constraints:\n- First item\n- Second item")
+    assert "Constraints:\n\n- First item\n- Second item" in lst
