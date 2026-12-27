@@ -479,3 +479,40 @@ def test_verify_pass_trigger_prompt_and_think_strip(tmp_path: Path):
     saved = json.loads((tmp_path / "OCR_Output" / "vlm" / "json" / "page_01.json").read_text(encoding="utf-8"))
     assert saved["text"] == "| X1 | 1 |"
     assert saved["verified_pass"] is True
+
+
+def test_subpart_newlines_and_instruct_omits_think():
+    raw = """# 2021-final
+
+Question # 05:
+[Marks: 5+5]
+A. First subpart.
+B. Second subpart.
+Question # 06:
+a. Derive formula.
+b. Compute gradient."""
+    structured = structure_exam_markdown(raw)
+    assert "Question # 05:\n\n[Marks: 5+5]\n\nA. First subpart.\n\nB. Second subpart." in structured
+    assert "B. Second subpart.\n\nQuestion # 06:\n\na. Derive formula.\n\nb. Compute gradient." in structured
+
+    captured = []
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self):
+            return json.dumps({"message": {"content": "ok"}, "eval_count": 12}).encode("utf-8")
+
+    def _fake_urlopen(req, timeout=600):
+        captured.append(json.loads(req.data.decode("utf-8")))
+        return _FakeResp()
+
+    with patch("exam_ocr.engines.ollama_vlm.urllib.request.urlopen", side_effect=_fake_urlopen):
+        call_ollama_vision("http://127.0.0.1:11434", "qwen3-vl:32b-instruct", "b64", img_size=(1536, 2048))
+        call_ollama_vision("http://127.0.0.1:11434", "qwen3-vl:32b", "b64", img_size=(1536, 2048))
+    assert "think" not in captured[0]
+    assert captured[1].get("think") is False

@@ -214,7 +214,7 @@ def call_ollama_vision(
             }
         ],
     }
-    if any(tok in model.lower() for tok in ("qwen3", "deepseek-r1")):
+    if any(tok in model.lower() for tok in ("qwen3", "deepseek-r1")) and "-instruct" not in model.lower():
         payload["think"] = False
 
     t0 = time.time()
@@ -721,7 +721,18 @@ def run_vlm_batch(
                         res["text"] = v_res["text"]
                         res["verified_pass"] = True
                         res["verify_elapsed_sec"] = v_res["elapsed_sec"]
+                        res["verify_eval_count"] = v_res.get("eval_count")
+                        res["verify_prompt_eval_count"] = v_res.get("prompt_eval_count")
                         res["elapsed_sec"] = round(res["elapsed_sec"] + v_res["elapsed_sec"], 2)
+                        logger.info(
+                            "[%d/%d] Pass-2 verified %s in %.1fs (eval=%s)",
+                            idx, len(targets), rel, v_res["elapsed_sec"], v_res.get("eval_count"),
+                        )
+                    else:
+                        logger.warning(
+                            "[%d/%d] Pass-2 output too short/empty for %s (keeping Pass 1)",
+                            idx, len(targets), rel,
+                        )
                 except Exception as vexc:
                     logger.warning("[%d/%d] Pass-2 verify skipped for %s (keeping Pass 1): %s", idx, len(targets), rel, vexc)
             res["source_relpath"] = rel

@@ -186,7 +186,7 @@ _IO_STOP_RE = re.compile(
     re.I,
 )
 _HEADER_STOP_RE = re.compile(
-    r"^\s*(?:#|```|\||-\s|\*\s|(?:\*\*)?(?:Q\.?\s*\d|Question\s+\d|Attempt\b|Note:|CLO\b))",
+    r"^\s*(?:#|```|\||-\s|\*\s|(?:\*\*)?(?:Q\.?\s*\d|Question\s*#?\s*\d|Attempt\b|Note:|CLO\b))",
     re.I,
 )
 _IO_PAIR_RE = re.compile(
@@ -278,6 +278,9 @@ def _escape_tex_title(text: str) -> str:
 
 
 _TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$")
+_SUBPART_LINE_RE = re.compile(
+    r"^\s*(?:(?:\*\*)?(?:Question\s*#?\s*\d+|Q\.?\s*\d+|NOTE:|Note:)\b|\[Marks:|[A-Ha-h]\.\s+\S|\([a-zA-Z0-9]+\)\s+\S)"
+)
 
 
 def structure_exam_markdown(md_text: str) -> str:
@@ -395,6 +398,13 @@ def structure_exam_markdown(md_text: str) -> str:
                     i += 1
                     continue
 
+        if (
+            out
+            and out[-1].strip()
+            and not out[-1].strip().startswith(("#", "<!--", "|"))
+            and _SUBPART_LINE_RE.match(line)
+        ):
+            out.append("")
         out.append(line)
         i += 1
 
