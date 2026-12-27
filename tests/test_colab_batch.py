@@ -642,6 +642,7 @@ def test_option4_zoomed_crop_dual_mode_and_false_crop_gate(tmp_path: Path):
             analyze_figures=True,
         )
     assert len(calls) == 2
+    assert calls[1]["num_ctx"] == calls[0]["num_ctx"]
     saved = json.loads((run_dir / "OCR_Output" / "vlm" / "json" / "page_01.json").read_text(encoding="utf-8"))
     assert saved["figure_specs"]["fig_p01_01.png"] == mermaid
     by_paper = list((run_dir / "OCR_Output" / "vlm" / "by_paper").glob("*.md"))

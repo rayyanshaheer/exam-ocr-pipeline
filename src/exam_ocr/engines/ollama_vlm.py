@@ -802,7 +802,7 @@ def run_vlm_batch(
                             model=model,
                             image_b64=fig_b64,
                             timeout_sec=min(timeout_sec, 180),
-                            num_ctx=4096,
+                            num_ctx=eff_ctx,
                             num_thread=threads,
                             num_gpu=num_gpu,
                             prompt_override=build_figure_analysis_prompt(desc),
