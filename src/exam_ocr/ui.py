@@ -247,11 +247,11 @@ def build_app() -> gr.Blocks:
 
             mode_radio = gr.Radio(
                 choices=[
-                    "Full VLM (Default — Auto qwen2.5vl)",
+                    "Full VLM (Default — Auto qwen3-vl)",
                     "Hybrid (OCR + VLM on flagged)",
                     "Fast (OCR only)",
                 ],
-                value="Full VLM (Default — Auto qwen2.5vl)",
+                value="Full VLM (Default — Auto qwen3-vl)",
                 label="Processing Mode",
             )
 

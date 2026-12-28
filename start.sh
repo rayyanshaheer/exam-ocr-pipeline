@@ -19,10 +19,10 @@ done
 
 COMPOSE_ARGS=(-f compose.yaml)
 if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
-  echo "NVIDIA GPU detected — enabling compose.gpu.yaml overlay (auto qwen2.5vl:7b if >=6 GB VRAM)."
+  echo "NVIDIA GPU detected — enabling compose.gpu.yaml overlay (auto qwen3-vl:8b-instruct / 30b / 32b-instruct)."
   COMPOSE_ARGS+=(-f compose.gpu.yaml)
 else
-  echo "CPU-only mode — using compose.yaml (auto qwen2.5vl:3b)."
+  echo "CPU-only mode — using compose.yaml (auto qwen3-vl:4b-instruct)."
 fi
 
 if [ "$USE_HOST_OLLAMA" = "1" ] || (command -v curl >/dev/null 2>&1 && curl -sf --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1); then

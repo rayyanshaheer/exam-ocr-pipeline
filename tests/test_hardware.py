@@ -5,18 +5,18 @@ from unittest.mock import patch
 from exam_ocr.hardware import HardwareInfo, estimate_eta, plan_resources, preset_values
 
 
-def test_cpu_only_selects_3b_and_safe_workers():
+def test_cpu_only_selects_4b_and_safe_workers():
     hw = HardwareInfo(cpu_cores=8, total_ram_gb=31.0, available_ram_gb=18.0, backend="cpu")
     plan = plan_resources(hw, preset="balanced")
     assert plan.use_gpu is False
-    assert plan.vlm_model == "qwen2.5vl:3b"
+    assert plan.vlm_model == "qwen3-vl:4b-instruct"
     assert plan.vlm_max_dim == 1024
     assert plan.vlm_num_gpu == 0
     assert 1 <= plan.paddle_workers <= 2
     assert 1 <= plan.p2t_workers <= 2
 
 
-def test_rtx_3060_6gb_selects_7b_when_full_gpu():
+def test_rtx_3060_6gb_selects_8b_when_full_gpu():
     hw = HardwareInfo(
         cpu_cores=12,
         total_ram_gb=32.0,
@@ -28,12 +28,12 @@ def test_rtx_3060_6gb_selects_7b_when_full_gpu():
     )
     plan = plan_resources(hw, cpu_cores=10, ram_limit_gb=18.0, gpu_percent=100)
     assert plan.use_gpu is True
-    assert plan.vlm_model == "qwen2.5vl:7b"
+    assert plan.vlm_model == "qwen3-vl:8b-instruct"
     assert plan.vlm_max_dim == 1280
     assert plan.vlm_num_gpu == -1
 
 
-def test_rtx_4070_12gb_selects_7b_high_res():
+def test_rtx_4070_12gb_selects_8b_high_res():
     hw = HardwareInfo(
         cpu_cores=16,
         total_ram_gb=64.0,
@@ -45,7 +45,7 @@ def test_rtx_4070_12gb_selects_7b_high_res():
     )
     plan = plan_resources(hw, cpu_cores=14, ram_limit_gb=32.0, gpu_percent=100)
     assert plan.use_gpu is True
-    assert plan.vlm_model == "qwen2.5vl:7b"
+    assert plan.vlm_model == "qwen3-vl:8b-instruct"
     assert plan.vlm_max_dim == 1536
     assert plan.paddle_workers == 3
 
@@ -87,7 +87,7 @@ def test_detect_hardware_nvidia_fallback():
             assert info.cpu_cores >= 1
 
 
-def test_rtx_5050_8gb_windows_balanced_selects_7b():
+def test_rtx_5050_8gb_windows_balanced_selects_8b():
     hw = HardwareInfo(
         cpu_cores=16,
         total_ram_gb=16.0,
@@ -99,6 +99,24 @@ def test_rtx_5050_8gb_windows_balanced_selects_7b():
     )
     plan = plan_resources(hw, preset="balanced")
     assert plan.use_gpu is True
-    assert plan.vlm_model == "qwen2.5vl:7b"
+    assert plan.vlm_model == "qwen3-vl:8b-instruct"
     assert plan.vlm_max_dim == 1280
     assert plan.vlm_num_gpu == -1
+
+
+def test_l4_24gb_selects_30b_and_a100_40gb_selects_32b_instruct():
+    l4 = HardwareInfo(
+        cpu_cores=12, total_ram_gb=53.0, available_ram_gb=48.0,
+        gpu_name="NVIDIA L4", vram_total_mb=23034, vram_free_mb=22800, backend="cuda",
+    )
+    l4_plan = plan_resources(l4, preset="full")
+    assert l4_plan.vlm_model == "qwen3-vl:30b-a3b-instruct"
+    assert l4_plan.vlm_max_dim == 2048
+
+    a100 = HardwareInfo(
+        cpu_cores=12, total_ram_gb=83.5, available_ram_gb=80.0,
+        gpu_name="NVIDIA A100-SXM4-40GB", vram_total_mb=40960, vram_free_mb=40400, backend="cuda",
+    )
+    a100_plan = plan_resources(a100, preset="full")
+    assert a100_plan.vlm_model == "qwen3-vl:32b-instruct"
+    assert a100_plan.vlm_max_dim == 2048

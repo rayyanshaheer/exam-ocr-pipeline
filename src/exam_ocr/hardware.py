@@ -153,8 +153,10 @@ def plan_resources(
       - PaddleOCR OneDNN worker: ~4-9 GB RSS under long multi-page loops
       - Pix2Text ONNX worker:    ~1.5-2.3 GB RSS
       - Tesseract (OMP=1):       tiny (<150 MB)
-      - Ollama qwen2.5vl:3b:     ~3.9 GB RAM/VRAM
-      - Ollama qwen2.5vl:7b:     ~6.0 GB VRAM
+      - Ollama qwen3-vl:4b-instruct:     ~3.3 GB RAM/VRAM
+      - Ollama qwen3-vl:8b-instruct:     ~6.2 GB VRAM
+      - Ollama qwen3-vl:30b-a3b-instruct: ~20 GB VRAM
+      - Ollama qwen3-vl:32b-instruct:    ~21 GB VRAM
     """
     p_cpu, p_ram, p_gpu = preset_values(hw, preset or "balanced")
     use_cpu = max(1, min(hw.cpu_cores, int(cpu_cores if cpu_cores is not None else p_cpu)))
@@ -178,7 +180,8 @@ def plan_resources(
     else:
         p2t_workers = min(4, max(1, use_cpu // 2))
 
-    # Auto-select Qwen2.5-VL model size based on usable VRAM (or Apple Silicon RAM)
+    # Auto-select Qwen3-VL Instruct model size based on usable VRAM (or Apple Silicon RAM).
+    # Always use `-instruct` tags (bare `qwen3-vl:32b` aliases the thinking variant).
     use_gpu = (hw.backend in ("cuda", "mps")) and (use_gpu_pct > 0)
     usable_vram_gb = 0.0
     if hw.backend == "cuda" and use_gpu:
@@ -187,22 +190,30 @@ def plan_resources(
     elif hw.backend == "mps" and use_gpu:
         usable_vram_gb = use_ram * 0.75
 
-    if use_gpu and usable_vram_gb >= 10.0:
-        vlm_model = "qwen2.5vl:7b"
+    if use_gpu and usable_vram_gb >= 38.0:
+        vlm_model = "qwen3-vl:32b-instruct"
+        vlm_max_dim = 2048
+        vlm_num_gpu = -1
+    elif use_gpu and usable_vram_gb >= 22.0:
+        vlm_model = "qwen3-vl:30b-a3b-instruct"
+        vlm_max_dim = 2048
+        vlm_num_gpu = -1
+    elif use_gpu and usable_vram_gb >= 10.0:
+        vlm_model = "qwen3-vl:8b-instruct"
         vlm_max_dim = 1536
         vlm_num_gpu = -1
     # Allow 5.25+ GB usable VRAM so 8 GB Windows 11 laptop GPUs (with ~1–1.4 GB DWM
-    # overhead) still select qwen2.5vl:7b on the Balanced (80%) preset.
+    # overhead) still select qwen3-vl:8b-instruct on the Balanced (80%) preset.
     elif use_gpu and usable_vram_gb >= 5.25:
-        vlm_model = "qwen2.5vl:7b"
+        vlm_model = "qwen3-vl:8b-instruct"
         vlm_max_dim = 1280
         vlm_num_gpu = -1
     elif use_gpu and usable_vram_gb >= 4.0:
-        vlm_model = "qwen2.5vl:3b"
+        vlm_model = "qwen3-vl:4b-instruct"
         vlm_max_dim = 1280
         vlm_num_gpu = -1
     else:
-        vlm_model = "qwen2.5vl:3b"
+        vlm_model = "qwen3-vl:4b-instruct"
         vlm_max_dim = 1024
         vlm_num_gpu = 0
         use_gpu = False

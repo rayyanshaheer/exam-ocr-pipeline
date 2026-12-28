@@ -1,7 +1,7 @@
 """Layout preset classifier and structured ExamDocument v2 extractor.
 
 Works offline deterministically from `paper.md` + `meta.yaml`, and optionally
-refines layout classification & JSON extraction via local Ollama `qwen2.5vl`.
+refines layout classification & JSON extraction via local Ollama `qwen3-vl`.
 """
 
 from __future__ import annotations
@@ -92,7 +92,7 @@ def extract_exam_document(
     preset: str = "auto",
     use_vlm: bool = False,
     ollama_host: Optional[str] = None,
-    model: str = "qwen2.5vl:3b",
+    model: str = "qwen3-vl:4b-instruct",
 ) -> ExamDocument:
     """Build a structured `ExamDocument` v2 from `paper.md` + `meta.yaml` (+ optional VLM refinement)."""
     meta = meta or {}

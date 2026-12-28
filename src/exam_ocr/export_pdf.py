@@ -5,7 +5,7 @@ Produces:
   OCR_Output/pdfs/by_paper_images/<slug>.pdf   — cleaned exam page images joined per paper (instant via PyMuPDF)
   OCR_Output/pdfs/ALL_PAPERS_JOINED.pdf        — single master searchable PDF of all papers
 
-Prefers Qwen2.5-VL-3B transcription (`OCR_Output/vlm/json/`) whenever available,
+Prefers Qwen3-VL Instruct transcription (`OCR_Output/vlm/json/`) whenever available,
 falling back cleanly to the multi-engine PaddleOCR + Pix2Text output (`OCR_Output/json/`).
 Uses Pandoc + XeLaTeX for crisp math typesetting, with automatic plain-Markdown
 fallback if a noisy OCR fragment triggers a LaTeX syntax error.
@@ -167,7 +167,7 @@ def load_all_pages(target_root: Path) -> Dict[str, List[Dict]]:
             vd = json.loads(vlm_jf.read_text(encoding="utf-8"))
             if vd.get("ok") and vd.get("text", "").strip():
                 text = vd["text"].strip()
-                engine = vd.get("model", "qwen2.5vl:3b")
+                engine = vd.get("model", "qwen3-vl:4b-instruct")
             else:
                 text = summary["markdown"].strip()
                 engine = "paddleocr+pix2text"

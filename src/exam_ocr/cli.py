@@ -563,7 +563,7 @@ def main() -> None:
     p_run.add_argument("--resume", action="store_true")
     p_run.set_defaults(func=cmd_run)
 
-    p_vlm = sub.add_parser("vlm", help="Run local Ollama VLM transcription (auto-selects qwen2.5vl 3b/7b; override with --model qwen3-vl:...)")
+    p_vlm = sub.add_parser("vlm", help="Run local Ollama Qwen3-VL Instruct transcription (auto-selects 4b/8b/30b/32b-instruct)")
     p_vlm.add_argument("target_folder", type=Path)
     p_vlm.add_argument("--preset", choices=["eco", "balanced", "full"], default="balanced")
     p_vlm.add_argument("--mode", choices=["priority", "all"], default="all")
@@ -586,7 +586,7 @@ def main() -> None:
     p_rec.add_argument("--out-dir", type=Path, default=None)
     p_rec.add_argument("--logo-dir", type=Path, default=None)
     p_rec.add_argument("--vlm", action="store_true")
-    p_rec.add_argument("--model", default="qwen2.5vl:3b")
+    p_rec.add_argument("--model", default="qwen3-vl:4b-instruct")
     p_rec.set_defaults(func=cmd_reconstruct)
 
     p_ui = sub.add_parser("ui", help="Launch local GitHub Auto-Queue Gradio web UI")

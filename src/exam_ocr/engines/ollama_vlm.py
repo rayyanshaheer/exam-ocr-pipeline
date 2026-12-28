@@ -1,7 +1,8 @@
-"""Run local Ollama Qwen2.5-VL on cleaned color exam images.
+"""Run local Ollama Qwen3-VL (Instruct) on cleaned color exam images.
 
-100% offline after pulling the model. Automatically pulls `qwen2.5vl:3b` (CPU)
-or `qwen2.5vl:7b` (>=6 GB VRAM) when needed via Ollama's HTTP API.
+100% offline after pulling the model. Automatically pulls `qwen3-vl:4b-instruct` (CPU),
+`qwen3-vl:8b-instruct` (>=5.25 GB usable VRAM), `qwen3-vl:30b-a3b-instruct` (>=22 GB),
+or `qwen3-vl:32b-instruct` (>=38 GB) via Ollama's HTTP API.
 """
 
 from __future__ import annotations
@@ -700,7 +701,7 @@ def run_vlm_batch(
     target_root: Path,
     targets: List[Tuple[str, Path]],
     host: Optional[str] = None,
-    model: str = "qwen2.5vl:3b",
+    model: str = "qwen3-vl:4b-instruct",
     max_dim: int = 1024,
     threads: int = 6,
     num_gpu: int = -1,
@@ -853,10 +854,10 @@ def run_vlm_batch(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Local Ollama Qwen2.5-VL OCR runner")
+    parser = argparse.ArgumentParser(description="Local Ollama Qwen3-VL Instruct OCR runner")
     parser.add_argument("target_folder", type=Path)
     parser.add_argument("--host", default=default_ollama_host())
-    parser.add_argument("--model", default="qwen2.5vl:3b")
+    parser.add_argument("--model", default="qwen3-vl:4b-instruct")
     parser.add_argument("--mode", choices=["priority", "all"], default="priority")
     parser.add_argument("--samples", nargs="+", default=None)
     parser.add_argument("--max-dim", type=int, default=1024)

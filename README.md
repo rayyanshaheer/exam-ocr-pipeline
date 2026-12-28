@@ -2,12 +2,16 @@
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/rayyanshaheer/exam-ocr-pipeline/blob/main/notebooks/colab_worker.ipynb)
 
-100% offline, \$0 image-cleaning, multi-engine OCR, local **Ollama `qwen3-vl` / `qwen2.5vl`** transcription, and print-ready **XeLaTeX PDF** reconstruction pipeline for exam past papers.
+100% offline, \$0 image-cleaning, multi-engine OCR, local **Ollama `qwen3-vl` (Instruct)** transcription, and print-ready **XeLaTeX PDF** reconstruction pipeline for exam past papers.
 
 - **Zero-input GitHub Auto-Queue UI** (`http://localhost:7860`) — no `./input` folder or manual file picking; fetches pending un-OCR'd papers directly from `fast-nuces-peshawar-past-papers-scans`, compares against the archive repo's live **`index` branch** `data/catalog.json`, skips done & open-PR papers, and opens a PR **only when processing finishes**.
-- **Two-tier VLM model selection:**
-  - **Cloud GPU (Colab / Kaggle, `colab_worker.ipynb`):** auto-selects **`qwen3-vl` Instruct** — **`qwen3-vl:32b-instruct`** (`≥38 GB` VRAM, e.g., A100/G4), **`qwen3-vl:30b-a3b-instruct`** (`≥22 GB`, e.g., L4), or **`qwen3-vl:8b-instruct`** (T4 / smaller GPUs). Always use **`-instruct`** tags (bare `qwen3-vl:32b` aliases the thinking variant and stalls).
-  - **Local Docker / PC (`hardware.py`):** auto-selects **`qwen2.5vl:3b`** (CPU / `<5.25 GB` usable VRAM) or **`qwen2.5vl:7b`** (`≥5.25 GB` usable VRAM, e.g., RTX 3060 / 4070 / 5050). Override anytime with `--model qwen3-vl:...` (e.g., `qwen3-vl:8b-instruct`).
+- **Unified `qwen3-vl` Instruct auto-selection (local Docker/PC & Colab/Kaggle):**
+  - **`≥38 GB` VRAM** (A100 / G4) → **`qwen3-vl:32b-instruct`** (`max_dim=2048`)
+  - **`≥22 GB` VRAM** (L4 / RTX 3090 / 4090) → **`qwen3-vl:30b-a3b-instruct`** (`max_dim=2048`)
+  - **`≥10 GB` VRAM** (RTX 4070 / T4) → **`qwen3-vl:8b-instruct`** (`max_dim=1536`)
+  - **`≥5.25 GB` usable VRAM** (RTX 3060 / 5050 8 GB) → **`qwen3-vl:8b-instruct`** (`max_dim=1280`)
+  - **CPU / `<5.25 GB` VRAM** → **`qwen3-vl:4b-instruct`** (`max_dim=1024`)
+  - Always use **`-instruct`** tags (bare `qwen3-vl:32b` aliases the thinking variant and stalls).
 - **Option 4 Zoomed-Crop Smart Dual Mode:** crops embedded diagrams (`assets/fig_pXX_YY.png`), inspects each crop zoomed-in with consistent `num_ctx`, auto-deletes false prose/blank crops (`NOT_A_FIGURE` gate), and emits AI-readable **`mermaid`** / coordinate specs inside `<details><summary>Diagram data (AI-readable)</summary>…</details>` in `paper.md` (automatically stripped before Pandoc/XeLaTeX so `paper.pdf` stays print-clean).
 - **Print-ready XeLaTeX PDF pipeline (`WITH_TEX=1`):** Pandoc-native `\maxwidth=0.88\linewidth` / `\maxheight=0.42\textheight` image clamping (prevents border overflow), full Unicode subscript/superscript/math mapping, `[SHADED]` table cell marking, automatic CamScanner/Roll-No/watermark scrubbing, and optional Pass-2 VLM self-verification (`--verify`). Pass `--build-arg WITH_TEX=0` for a leaner image without TeX Live.
 - **Secretless GitHub OAuth Device Flow PR submission** (no client secret, no `gh` CLI) + offline **Download PR-Ready ZIP** fallback.
@@ -40,7 +44,7 @@ Open `http://localhost:7860`, click **Refresh Queue**, then **Process Next Paper
 1. Install **Docker Desktop** (WSL2 backend) and the latest **NVIDIA Game Ready / Studio driver** (recommended especially for RTX 50-series Blackwell GPUs).
 2. Plug in your laptop and switch to **Performance** thermal mode (saves hours vs. Quiet/battery 35 W caps).
 3. Double-click **`start.bat`** — it auto-detects `nvidia-smi` and launches `compose.gpu.yaml` (GPU is passed to both `ollama` and `exam-ocr`).
-4. Open `http://localhost:7860`, keep **`Full VLM`** mode selected (lightest on 16 GB RAM), click **Refresh Queue**, pick **Balanced** or **Full Power** (`qwen2.5vl:7b` auto-selects on 8 GB VRAM), then click **Process Next Paper** or **Process All Pending**.
+4. Open `http://localhost:7860`, keep **`Full VLM`** mode selected (lightest on 16 GB RAM), click **Refresh Queue**, pick **Balanced** or **Full Power** (`qwen3-vl:8b-instruct` auto-selects on 8 GB VRAM), then click **Process Next Paper** or **Process All Pending**.
 5. **Optional (use native Ollama for Windows instead of the bundled 3.5 GB Docker image):** install Ollama for Windows, enable network exposure (or set `OLLAMA_HOST=0.0.0.0:11434`), then run:
    ```powershell
    docker compose -f compose.yaml -f compose.win-ollama.yaml up --build
