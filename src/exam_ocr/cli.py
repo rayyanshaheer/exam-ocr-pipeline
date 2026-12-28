@@ -563,7 +563,7 @@ def main() -> None:
     p_run.add_argument("--resume", action="store_true")
     p_run.set_defaults(func=cmd_run)
 
-    p_vlm = sub.add_parser("vlm", help="Run local Ollama Qwen2.5-VL transcription (auto-selects 3b/7b)")
+    p_vlm = sub.add_parser("vlm", help="Run local Ollama VLM transcription (auto-selects qwen2.5vl 3b/7b; override with --model qwen3-vl:...)")
     p_vlm.add_argument("target_folder", type=Path)
     p_vlm.add_argument("--preset", choices=["eco", "balanced", "full"], default="balanced")
     p_vlm.add_argument("--mode", choices=["priority", "all"], default="all")
